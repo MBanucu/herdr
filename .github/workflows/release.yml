@@ -245,6 +245,9 @@ jobs:
       - name: Extract release notes from changelog
         run: python3 scripts/changelog.py extract --version "${GITHUB_REF_NAME#v}" --output RELEASE_NOTES.md
 
+      - name: Stage Termux release asset
+        run: cp herdr-aarch64-linux-android/herdr herdr-termux-aarch64
+
       - name: Create release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
         with:
@@ -254,6 +257,7 @@ jobs:
             herdr-windows-x86_64.zip/herdr-windows-x86_64.zip
             herdr-aarch64-linux-android/herdr
             herdr-aarch64-linux-android/herdr.sha256
+            herdr-termux-aarch64
           body_path: RELEASE_NOTES.md
 
   update-nix-package:

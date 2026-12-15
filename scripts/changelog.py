@@ -26,10 +26,12 @@ CORE_ASSET_TARGETS = (
     "macos-x86_64",
     "macos-aarch64",
 )
-ASSET_TARGETS = (*CORE_ASSET_TARGETS, "windows-x86_64")
+REQUIRED_ASSET_TARGETS = (*CORE_ASSET_TARGETS, "windows-x86_64")
+ASSET_TARGETS = (*REQUIRED_ASSET_TARGETS, "termux-aarch64")
 EXPECTED_ASSET_NAMES = {
     **{target: f"herdr-{target}" for target in CORE_ASSET_TARGETS},
     "windows-x86_64": "herdr-windows-x86_64.zip",
+    "termux-aarch64": "herdr-termux-aarch64",
 }
 
 
@@ -189,7 +191,7 @@ def infer_protocol_from_notes(notes: str) -> int | None:
 def normalize_assets(
     value: Any,
     label: str,
-    required_targets: tuple[str, ...] = ASSET_TARGETS,
+    required_targets: tuple[str, ...] = REQUIRED_ASSET_TARGETS,
 ) -> dict[str, str]:
     if not isinstance(value, dict):
         raise ChangelogError(f"{label} must be an object")
@@ -212,7 +214,7 @@ def normalize_assets(
 def normalize_sha256(
     value: Any,
     label: str,
-    required_targets: tuple[str, ...] = ASSET_TARGETS,
+    required_targets: tuple[str, ...] = REQUIRED_ASSET_TARGETS,
 ) -> dict[str, str]:
     if not isinstance(value, dict):
         raise ChangelogError(f"{label} must be an object")
@@ -403,7 +405,8 @@ def manifest_from_release_payload(
             if isinstance(name, str) and name not in release_assets:
                 release_assets[name] = asset
 
-    missing_assets = [name for name in EXPECTED_ASSET_NAMES.values() if name not in release_assets]
+    required_names = [EXPECTED_ASSET_NAMES[target] for target in REQUIRED_ASSET_TARGETS]
+    missing_assets = [name for name in required_names if name not in release_assets]
     if missing_assets:
         raise ChangelogError(
             f"GitHub release v{normalized_version} is missing asset {missing_assets[0]}"
@@ -414,6 +417,8 @@ def manifest_from_release_payload(
     for target, asset_name in EXPECTED_ASSET_NAMES.items():
         asset = release_assets.get(asset_name)
         if not isinstance(asset, dict):
+            if target not in REQUIRED_ASSET_TARGETS:
+                continue
             raise ChangelogError(f"GitHub release v{normalized_version} is missing asset {asset_name}")
         url = str(asset.get("url") or "").strip()
         if not url:
@@ -639,6 +644,8 @@ def fetch_remote_json(url: str, label: str) -> dict[str, Any]:
 
 def verify_asset_urls_resolve(assets: dict[str, str], label: str) -> None:
     for target in ASSET_TARGETS:
+        if target not in assets:
+            continue
         url = assets[target]
         command = [
             "curl",

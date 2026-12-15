@@ -2,7 +2,7 @@
 set -eu
 
 BIN="herdr"
-MANIFEST_URL="${HERDR_MANIFEST_URL:-https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/latest.json}"
+MANIFEST_URL="${HERDR_MANIFEST_URL:-https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/latest.json}"
 INSTALL_DIR="${HERDR_INSTALL_DIR:-$HOME/.local/bin}"
 
 main() {

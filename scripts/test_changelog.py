@@ -390,6 +390,28 @@ class ChangelogScriptTests(unittest.TestCase):
         self.assertEqual(manifest["protocol"], 42)
         self.assertEqual(manifest["endpoint_generation"], 7)
 
+    def test_manifest_from_release_payload_includes_optional_termux_asset(self) -> None:
+        assets = release_assets_with_digests()
+        assets.append({
+            "name": "herdr-termux-aarch64",
+            "url": "https://example.com/termux-aarch64",
+            "digest": "sha256:" + "f" * 64,
+        })
+
+        manifest = manifest_from_release_payload(
+            {
+                "tagName": "v0.1.1",
+                "isDraft": False,
+                "isPrerelease": False,
+                "body": "### Fixed\n- One\n",
+                "assets": assets,
+            },
+            "0.1.1",
+        )
+
+        self.assertEqual(manifest["assets"]["termux-aarch64"], "https://example.com/termux-aarch64")
+        self.assertEqual(manifest["sha256"]["termux-aarch64"], "f" * 64)
+
     def test_manifest_from_release_payload_rejects_missing_digest(self) -> None:
         assets = release_assets_with_digests()
         assets[0].pop("digest")
