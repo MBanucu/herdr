@@ -47,28 +47,28 @@ main() {
     TARGET="${os}-${arch}"
     log "fetching latest release manifest..."
     MANIFEST="$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 20 "$MANIFEST_URL")" \
-        || err "can't reach ${MANIFEST_URL}. Please try again later; herdr.dev might be down. Who let the sheeps out? baaa."
+        || err "can't reach ${MANIFEST_URL}. Please try again later; GitHub might be down. Who let the sheeps out? baaa."
     URL="$(printf '%s\n' "$MANIFEST" | awk -v target="\"${TARGET}\"" '
         /^[[:space:]]*"assets"[[:space:]]*:/ { in_assets = 1; next }
-        in_assets && /^[[:space:]]*}/ { exit }
-        in_assets && index($0, target) {
+        in_assets && /^[[:space:]]*}/ { in_assets = 0; next }
+        in_assets && !found && index($0, target) {
             sub(/^.*:[[:space:]]*"/, "")
             sub(/".*$/, "")
             print
-            exit
+            found = 1
         }
     ')"
     SHA256="$(printf '%s\n' "$MANIFEST" | awk -v target="\"${TARGET}\"" '
         /^[[:space:]]*"sha256"[[:space:]]*:/ { in_sha256 = 1; next }
-        in_sha256 && /^[[:space:]]*}/ { exit }
-        in_sha256 && index($0, target) {
+        in_sha256 && /^[[:space:]]*}/ { in_sha256 = 0; next }
+        in_sha256 && !found && index($0, target) {
             sub(/^.*:[[:space:]]*"/, "")
             sub(/".*$/, "")
             print
-            exit
+            found = 1
         }
     ')"
-    VERSION="$(printf '%s\n' "$MANIFEST" | awk -F '"' '/^[[:space:]]*"version"[[:space:]]*:/ { print $4; exit }')"
+    VERSION="$(printf '%s\n' "$MANIFEST" | awk -F '"' '/^[[:space:]]*"version"[[:space:]]*:/ && !found { print $4; found = 1 }')"
 
     # The fork's stable manifest may not yet carry the Termux entry; fall back
     # to the Termux assets attached to the latest published release.
