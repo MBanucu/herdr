@@ -70,17 +70,6 @@ main() {
     ')"
     VERSION="$(printf '%s\n' "$MANIFEST" | awk -F '"' '/^[[:space:]]*"version"[[:space:]]*:/ && !found { print $4; found = 1 }')"
 
-    # The fork's stable manifest may not yet carry the Termux entry; fall back
-    # to the Termux assets attached to the latest published release.
-    if [ "$TARGET" = "termux-aarch64" ] && \
-        { [ -z "$URL" ] || [ "${#SHA256}" -ne 64 ]; }; then
-        URL="https://github.com/MBanucu/herdr/releases/latest/download/herdr"
-        SHA256="$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 20 \
-            "https://github.com/MBanucu/herdr/releases/latest/download/herdr.sha256" \
-            | awk 'NR == 1 { print $1 }')" || err "can't download the latest Termux checksum"
-        VERSION=""
-    fi
-
     if [ -z "$URL" ]; then
         err "release manifest does not include a binary for ${TARGET}"
     fi

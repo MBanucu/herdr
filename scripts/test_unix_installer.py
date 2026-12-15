@@ -63,10 +63,7 @@ done
 if [ -n "$out" ]; then
   cp "$FAKE_PAYLOAD" "$out"
 else
-  case "$*" in
-    *herdr.sha256*) printf '%s  herdr\n' "${FAKE_SHA256:-}" ;;
-    *) cat "$FAKE_MANIFEST" ;;
-  esac
+  cat "$FAKE_MANIFEST"
 fi
 """,
         )
@@ -141,7 +138,6 @@ exec {sha256sum} "$@"
             "PATH": str(self.bin_dir),
             "FAKE_MANIFEST": str(manifest),
             "FAKE_PAYLOAD": str(self.payload),
-            "FAKE_SHA256": self.expected_sha256,
             "FAKE_CURL_MARKER": str(self.root / "curl-called"),
             "HERDR_INSTALL_DIR": str(self.install_dir),
             **(extra_env or {}),
@@ -179,7 +175,11 @@ exec {sha256sum} "$@"
         self.assertIn("detected termux/aarch64", result.stdout)
         self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
 
-    def test_android_termux_falls_back_to_latest_release_assets(self) -> None:
+    def test_android_termux_requires_manifest_asset(self) -> None:
+        self.install_dir.mkdir()
+        installed = self.install_dir / "herdr"
+        installed.write_bytes(b"existing-herdr\n")
+
         result = self._run_installer(
             self.expected_sha256,
             extra_env={
@@ -189,9 +189,9 @@ exec {sha256sum} "$@"
             include_termux=False,
         )
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("downloading latest release", result.stdout)
-        self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not include a binary for termux-aarch64", result.stderr)
+        self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
 
     def test_android_termux_rejects_non_aarch64(self) -> None:
         result = self._run_installer(
