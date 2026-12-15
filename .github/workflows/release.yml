@@ -88,16 +88,6 @@ jobs:
             name: herdr-linux-aarch64
             libghostty_vt_optimize: ReleaseFast
             libghostty_vt_simd: 'true'
-          - target: x86_64-apple-darwin
-            os: macos-15-intel
-            name: herdr-macos-x86_64
-            libghostty_vt_optimize: ReleaseFast
-            libghostty_vt_simd: 'true'
-          - target: aarch64-apple-darwin
-            os: macos-15-intel
-            name: herdr-macos-aarch64
-            libghostty_vt_optimize: ReleaseFast
-            libghostty_vt_simd: 'true'
           - target: x86_64-pc-windows-msvc
             os: windows-2022
             name: herdr-windows-x86_64.zip
@@ -261,8 +251,6 @@ jobs:
           files: |
             herdr-linux-x86_64/herdr-linux-x86_64
             herdr-linux-aarch64/herdr-linux-aarch64
-            herdr-macos-x86_64/herdr-macos-x86_64
-            herdr-macos-aarch64/herdr-macos-aarch64
             herdr-windows-x86_64.zip/herdr-windows-x86_64.zip
             herdr-aarch64-linux-android/herdr
             herdr-aarch64-linux-android/herdr.sha256

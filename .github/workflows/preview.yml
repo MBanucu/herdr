@@ -147,12 +147,6 @@ jobs:
           - target: aarch64-unknown-linux-musl
             os: ubuntu-latest
             name: herdr-linux-aarch64
-          - target: x86_64-apple-darwin
-            os: macos-15-intel
-            name: herdr-macos-x86_64
-          - target: aarch64-apple-darwin
-            os: macos-15-intel
-            name: herdr-macos-aarch64
           - target: x86_64-pc-windows-msvc
             os: windows-2022
             name: herdr-windows-x86_64.zip
@@ -367,8 +361,6 @@ jobs:
           expected_assets="$(jq -S '{
             "herdr-linux-x86_64": .["linux-x86_64"],
             "herdr-linux-aarch64": .["linux-aarch64"],
-            "herdr-macos-x86_64": .["macos-x86_64"],
-            "herdr-macos-aarch64": .["macos-aarch64"],
             "herdr-windows-x86_64.zip": .["windows-x86_64"]
           }' preview-sha256.json)"
           actual_assets="$(jq -S '[
@@ -397,8 +389,6 @@ jobs:
           files: |
             artifacts/herdr-linux-x86_64/herdr-linux-x86_64
             artifacts/herdr-linux-aarch64/herdr-linux-aarch64
-            artifacts/herdr-macos-x86_64/herdr-macos-x86_64
-            artifacts/herdr-macos-aarch64/herdr-macos-aarch64
             artifacts/herdr-windows-x86_64.zip/herdr-windows-x86_64.zip
 
       - name: Publish preview prerelease
@@ -410,6 +400,7 @@ jobs:
         run: gh release edit "$PREVIEW_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
 
       - name: Update preview documentation and manifest
+        if: github.repository == 'herdrdev/herdr'
         run: |
           node scripts/docs/preview.mjs snapshot '${{ needs.preflight.outputs.commit }}'
           python3 scripts/preview.py manifest \
@@ -426,6 +417,7 @@ jobs:
             --retain 30
 
       - name: Commit preview publication
+        if: github.repository == 'herdrdev/herdr'
         env:
           KANGAL_GITHUB_TOKEN: ${{ secrets.KANGAL_GITHUB_TOKEN }}
         run: |
@@ -450,6 +442,7 @@ jobs:
           exit 1
 
       - name: Mark preview-released issues
+        if: github.repository == 'herdrdev/herdr'
         continue-on-error: true
         shell: bash
         env:
