@@ -14,7 +14,7 @@ env:
 
 jobs:
   validate-release-source:
-    if: github.repository == 'herdrdev/herdr' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'MBanucu/herdr' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     outputs:
       preview_commit: ${{ steps.source.outputs.preview_commit }}
@@ -44,11 +44,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           git fetch origin master:refs/remotes/origin/master --tags
-          python3 scripts/release.py check-tag --tag "$GITHUB_REF_NAME" --github-output "$GITHUB_OUTPUT"
+          python3 scripts/release.py check-tag --tag "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT"
 
   flake-check:
     needs: validate-release-source
-    if: github.repository == 'herdrdev/herdr'
+    if: github.repository == 'MBanucu/herdr'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -72,7 +72,7 @@ jobs:
 
   build:
     needs: validate-release-source
-    if: github.repository == 'herdrdev/herdr'
+    if: github.repository == 'MBanucu/herdr'
     permissions:
       contents: read
     strategy:
@@ -200,9 +200,16 @@ jobs:
           name: ${{ matrix.name }}
           path: ${{ matrix.name }}
 
+  termux:
+    needs: validate-release-source
+    if: github.repository == 'MBanucu/herdr'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/termux-aarch64.yml
+
   validate-release-inputs:
     needs: validate-release-source
-    if: github.repository == 'herdrdev/herdr'
+    if: github.repository == 'MBanucu/herdr'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -230,8 +237,8 @@ jobs:
           test -f docs/next/README.zh-CN.md
 
   release:
-    needs: [build, flake-check, validate-release-inputs]
-    if: github.repository == 'herdrdev/herdr' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, flake-check, validate-release-inputs, termux]
+    if: github.repository == 'MBanucu/herdr' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -257,6 +264,8 @@ jobs:
             herdr-macos-x86_64/herdr-macos-x86_64
             herdr-macos-aarch64/herdr-macos-aarch64
             herdr-windows-x86_64.zip/herdr-windows-x86_64.zip
+            herdr-aarch64-linux-android/herdr
+            herdr-aarch64-linux-android/herdr.sha256
           body_path: RELEASE_NOTES.md
 
   update-nix-package:
