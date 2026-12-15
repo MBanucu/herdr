@@ -19,6 +19,7 @@ RELEASE_FILES = {
 ASSETS = {
     "herdr-linux-x86_64",
     "herdr-linux-aarch64",
+    "herdr-termux-aarch64",
     "herdr-windows-x86_64.zip",
 }
 
