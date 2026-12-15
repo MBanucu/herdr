@@ -2,16 +2,14 @@
 set -eu
 
 BIN="herdr"
-MANIFEST_URL="${HERDR_MANIFEST_URL:-https://herdr.dev/latest.json}"
-# Termux builds are published by the MBanucu/herdr fork, not herdr.dev.
-TERMUX_MANIFEST_URL="https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/latest.json"
+MANIFEST_URL="${HERDR_MANIFEST_URL:-https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/latest.json}"
 INSTALL_DIR="${HERDR_INSTALL_DIR:-$HOME/.local/bin}"
 
 main() {
     echo ""
     echo "      ,ww"
     echo "     wWWWWWWW_)  herdr installer"
-    echo "     \`WWWWWW'    herdr.dev"
+    echo "     \`WWWWWW'    github.com/MBanucu/herdr"
     echo "      II  II"
     echo ""
 
@@ -23,6 +21,10 @@ main() {
         *)      err "unsupported OS: $OS" ;;
     esac
 
+    if [ "$OS" = "Linux" ] && [ "$(uname -o 2>/dev/null || true)" = "Android" ]; then
+        os="termux"
+    fi
+
     ARCH="$(uname -m)"
     case "$ARCH" in
         x86_64|amd64)   arch="x86_64" ;;
@@ -30,19 +32,8 @@ main() {
         *)              err "unsupported architecture: $ARCH" ;;
     esac
 
-    if [ "$OS" = "Linux" ] && [ "$(uname -o 2>/dev/null || true)" = "Android" ]; then
-        # Native Termux build (aarch64-linux-android/bionic). Other Android
-        # architectures have no published binary.
-        if [ "$arch" != "aarch64" ]; then
-            err "Android/Termux is only supported on aarch64 (detected ${ARCH})"
-        fi
-        os="termux"
-        if [ -z "${HERDR_INSTALL_DIR:-}" ] && [ -n "${PREFIX:-}" ]; then
-            INSTALL_DIR="${PREFIX}/bin"
-        fi
-        if [ -z "${HERDR_MANIFEST_URL:-}" ]; then
-            MANIFEST_URL="$TERMUX_MANIFEST_URL"
-        fi
+    if [ "$os" = "termux" ] && [ "$arch" != "aarch64" ]; then
+        err "unsupported Termux architecture: $ARCH (only aarch64 is available)"
     fi
 
     log "detected ${os}/${arch}"
@@ -54,7 +45,7 @@ main() {
     # use the same manifest as `herdr update` so installs and updates agree
     # on the public latest release.
     TARGET="${os}-${arch}"
-    log "fetching latest release manifest from ${MANIFEST_URL}..."
+    log "fetching latest release manifest..."
     MANIFEST="$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 20 "$MANIFEST_URL")" \
         || err "can't reach ${MANIFEST_URL}. Please try again later; herdr.dev might be down. Who let the sheeps out? baaa."
     URL="$(printf '%s\n' "$MANIFEST" | awk -v target="\"${TARGET}\"" '
@@ -78,6 +69,17 @@ main() {
         }
     ')"
     VERSION="$(printf '%s\n' "$MANIFEST" | awk -F '"' '/^[[:space:]]*"version"[[:space:]]*:/ { print $4; exit }')"
+
+    # The fork's stable manifest may not yet carry the Termux entry; fall back
+    # to the Termux assets attached to the latest published release.
+    if [ "$TARGET" = "termux-aarch64" ] && \
+        { [ -z "$URL" ] || [ "${#SHA256}" -ne 64 ]; }; then
+        URL="https://github.com/MBanucu/herdr/releases/latest/download/herdr"
+        SHA256="$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 20 \
+            "https://github.com/MBanucu/herdr/releases/latest/download/herdr.sha256" \
+            | awk 'NR == 1 { print $1 }')" || err "can't download the latest Termux checksum"
+        VERSION=""
+    fi
 
     if [ -z "$URL" ]; then
         err "release manifest does not include a binary for ${TARGET}"
@@ -156,7 +158,7 @@ err()  { printf '  \033[31m✗\033[0m %s\n' "$1" >&2; exit 1; }
 
 need() {
     if ! command -v "$1" >/dev/null 2>&1; then
-        err "requires '$1' — install it first, or download a binary manually from https://herdr.dev/docs/install/"
+        err "requires '$1' — install it first, or download a binary manually from https://github.com/MBanucu/herdr/releases"
     fi
 }
 

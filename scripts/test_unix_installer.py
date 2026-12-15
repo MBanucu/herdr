@@ -38,7 +38,7 @@ class UnixInstallerTests(unittest.TestCase):
             """#!/bin/sh
 case "$1" in
   -s) echo Linux ;;
-  -m) echo "${FAKE_UNAME_ARCH:-x86_64}" ;;
+  -m) echo "${FAKE_UNAME_M:-x86_64}" ;;
   -o)
     [ "${FAKE_UNAME_OS_UNAVAILABLE:-}" != "1" ] || exit 1
     echo "${FAKE_UNAME_OS:-GNU/Linux}"
@@ -63,7 +63,10 @@ done
 if [ -n "$out" ]; then
   cp "$FAKE_PAYLOAD" "$out"
 else
-  cat "$FAKE_MANIFEST"
+  case "$*" in
+    *herdr.sha256*) printf '%s  herdr\n' "${FAKE_SHA256:-}" ;;
+    *) cat "$FAKE_MANIFEST" ;;
+  esac
 fi
 """,
         )
@@ -107,15 +110,19 @@ exec {sha256sum} "$@"
 
         self.fail(f"unknown checksum tool fixture: {tool}")
 
-    def _write_manifest(
-        self, checksum: str | None, target: str = "linux-x86_64"
-    ) -> Path:
+    def _write_manifest(self, checksum: str | None, include_termux: bool = True) -> Path:
         manifest: dict[str, object] = {
             "version": "9.9.9",
-            "assets": {target: f"https://example.invalid/herdr-{target}"},
+            "assets": {
+                "linux-x86_64": "https://example.invalid/herdr-linux-x86_64",
+            },
         }
         if checksum is not None:
-            manifest["sha256"] = {target: checksum}
+            manifest["sha256"] = {"linux-x86_64": checksum}
+        if include_termux:
+            manifest["assets"]["termux-aarch64"] = "https://example.invalid/herdr-termux-aarch64"
+            if checksum is not None:
+                manifest["sha256"]["termux-aarch64"] = checksum
         path = self.root / "latest.json"
         path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         return path
@@ -125,15 +132,16 @@ exec {sha256sum} "$@"
         checksum: str | None,
         tool: str = "sha256sum",
         extra_env: dict[str, str] | None = None,
-        target: str = "linux-x86_64",
+        include_termux: bool = True,
     ) -> subprocess.CompletedProcess[str]:
         self._select_checksum_tool(tool)
-        manifest = self._write_manifest(checksum, target)
+        manifest = self._write_manifest(checksum, include_termux=include_termux)
         env = {
             **os.environ,
             "PATH": str(self.bin_dir),
             "FAKE_MANIFEST": str(manifest),
             "FAKE_PAYLOAD": str(self.payload),
+            "FAKE_SHA256": self.expected_sha256,
             "FAKE_CURL_MARKER": str(self.root / "curl-called"),
             "HERDR_INSTALL_DIR": str(self.install_dir),
             **(extra_env or {}),
@@ -158,35 +166,45 @@ exec {sha256sum} "$@"
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
 
-    def test_android_non_aarch64_is_rejected_before_replacing_existing_binary(
-        self,
-    ) -> None:
-        self.install_dir.mkdir()
-        installed = self.install_dir / "herdr"
-        installed.write_bytes(b"existing-herdr\n")
-
+    def test_android_termux_installs_aarch64_binary(self) -> None:
         result = self._run_installer(
             self.expected_sha256,
-            extra_env={"FAKE_UNAME_OS": "Android"},
-        )
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("only supported on aarch64", result.stderr)
-        self.assertFalse((self.root / "curl-called").exists())
-        self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
-
-    def test_android_aarch64_installs_termux_asset(self) -> None:
-        result = self._run_installer(
-            self.expected_sha256,
-            extra_env={"FAKE_UNAME_OS": "Android", "FAKE_UNAME_ARCH": "aarch64"},
-            target="termux-aarch64",
+            extra_env={
+                "FAKE_UNAME_OS": "Android",
+                "FAKE_UNAME_M": "aarch64",
+            },
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("detected termux/aarch64", result.stdout)
-        self.assertEqual(
-            (self.install_dir / "herdr").read_bytes(), self.payload.read_bytes()
+        self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
+
+    def test_android_termux_falls_back_to_latest_release_assets(self) -> None:
+        result = self._run_installer(
+            self.expected_sha256,
+            extra_env={
+                "FAKE_UNAME_OS": "Android",
+                "FAKE_UNAME_M": "aarch64",
+            },
+            include_termux=False,
         )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("downloading latest release", result.stdout)
+        self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
+
+    def test_android_termux_rejects_non_aarch64(self) -> None:
+        result = self._run_installer(
+            self.expected_sha256,
+            extra_env={
+                "FAKE_UNAME_OS": "Android",
+                "FAKE_UNAME_M": "x86_64",
+            },
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported Termux architecture", result.stderr)
+        self.assertFalse((self.root / "curl-called").exists())
 
     def test_missing_uname_operating_system_flag_keeps_linux_supported(self) -> None:
         result = self._run_installer(
