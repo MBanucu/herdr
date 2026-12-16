@@ -217,6 +217,7 @@ echo "SHA256(stdin)= $hash"
         include_termux: bool = True,
         manifest_data: dict[str, object] | None = None,
         args: list[str] | None = None,
+        use_default_install_dir: bool = False,
     ) -> subprocess.CompletedProcess[str]:
         self._select_checksum_tool(tool)
         manifest = self._write_manifest_data(
@@ -233,8 +234,11 @@ echo "SHA256(stdin)= $hash"
             "FAKE_PAYLOAD": str(self.payload),
             "FAKE_CURL_MARKER": str(self.root / "curl-called"),
             "FAKE_CURL_LOG": str(self.curl_log),
-            "HERDR_INSTALL_DIR": str(self.install_dir),
         }
+        if use_default_install_dir:
+            env.pop("HERDR_INSTALL_DIR", None)
+        else:
+            env["HERDR_INSTALL_DIR"] = str(self.install_dir)
         env.pop("HERDR_CHANNEL", None)
         env.pop("HERDR_MANIFEST_URL", None)
         env.update(extra_env or {})
@@ -260,6 +264,39 @@ echo "SHA256(stdin)= $hash"
 
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
+
+    def test_default_unix_install_dir_is_home_local_bin(self) -> None:
+        home = self.root / "home"
+        result = self._run_installer(
+            self.expected_sha256,
+            extra_env={"HOME": str(home)},
+            use_default_install_dir=True,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            (home / ".local" / "bin" / "herdr").read_bytes(), self.payload.read_bytes()
+        )
+
+    def test_termux_default_install_dir_is_prefix_bin(self) -> None:
+        home = self.root / "home"
+        prefix = self.root / "prefix"
+        result = self._run_installer(
+            self.expected_sha256,
+            extra_env={
+                "FAKE_UNAME_OS": "Android",
+                "FAKE_UNAME_M": "aarch64",
+                "HOME": str(home),
+                "PREFIX": str(prefix),
+            },
+            use_default_install_dir=True,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            (prefix / "bin" / "herdr").read_bytes(), self.payload.read_bytes()
+        )
+        self.assertFalse((home / ".local" / "bin" / "herdr").exists())
 
     def test_default_channel_uses_stable_manifest(self) -> None:
         result = self._run_installer(self.expected_sha256)

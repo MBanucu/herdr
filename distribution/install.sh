@@ -4,7 +4,7 @@ set -eu
 BIN="herdr"
 STABLE_MANIFEST_URL="https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/latest.json"
 PREVIEW_MANIFEST_URL="https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/preview.json"
-INSTALL_DIR="${HERDR_INSTALL_DIR:-$HOME/.local/bin}"
+INSTALL_DIR="${HERDR_INSTALL_DIR:-}"
 
 CHANNEL="${HERDR_CHANNEL:-}"
 CHANNEL_FROM_ARG=""
@@ -77,6 +77,14 @@ main() {
 
     if [ "$os" = "termux" ] && [ "$arch" != "aarch64" ]; then
         err "unsupported Termux architecture: $ARCH (only aarch64 is available)"
+    fi
+
+    if [ -z "$INSTALL_DIR" ]; then
+        if [ "$os" = "termux" ]; then
+            INSTALL_DIR="${PREFIX:-/data/data/com.termux/files/usr}/bin"
+        else
+            INSTALL_DIR="$HOME/.local/bin"
+        fi
     fi
 
     log "detected ${os}/${arch}"
