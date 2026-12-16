@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts import release
+from scripts.changelog import default_release_assets
 
 
 class ReleaseTests(unittest.TestCase):
@@ -25,7 +26,25 @@ class ReleaseTests(unittest.TestCase):
         self.put("docs/next/CHANGELOG.md", "# Changelog\n")
         self.put("skills/herdr/SKILL.md", "Stable skill\n")
         self.put("docs/next/website/src/content/docs/obsolete.mdx", "Old page\n")
-        self.put("distribution/latest.json", json.dumps({"version": "1.0.0"}))
+        assets = default_release_assets("1.0.0")
+        sha256 = {
+            "linux-x86_64": "a" * 64,
+            "linux-aarch64": "b" * 64,
+            "windows-x86_64": "e" * 64,
+            "termux-aarch64": "f" * 64,
+        }
+        metadata = {
+            "notes": "Stable release",
+            "protocol": 22,
+            "endpoint_generation": 1,
+            "assets": assets,
+            "sha256": sha256,
+        }
+        self.put("distribution/latest.json", json.dumps({
+            "version": "1.0.0",
+            **metadata,
+            "releases": {"1.0.0": metadata},
+        }))
         self.put("scripts/release.py", "# promotion tooling\n")
         self.put(".github/workflows/release.yml", "run: python3 scripts/release.py check-tag\n")
         self.put(".github/workflows/preview.yml", 'on:\n  push:\n    tags:\n      - "preview-*"\n')
@@ -155,6 +174,16 @@ class ReleaseTests(unittest.TestCase):
             self.git("tag", "-f", "preview-test", "v1.0.0")
             with self.assertRaisesRegex(ValueError, "does not match"):
                 release.published_preview("preview-test", "test/repo")
+
+    def test_invalid_current_stable_manifest_fails_promotion(self):
+        candidate = self.prepare()
+        self.put("distribution/latest.json", json.dumps({"version": "1.0.0"}))
+        self.git("add", "distribution/latest.json")
+        self.git("commit", "-qm", "corrupt manifest")
+        self.git("update-ref", "refs/remotes/origin/master", "HEAD")
+        with mock.patch.object(release, "published_preview", return_value=self.preview):
+            with self.assertRaisesRegex(ValueError, "invalid distribution/latest.json"):
+                release.validate_release("preview-test", candidate, "1.0.1", "v1.0.0", "test/repo")
 
     def test_missing_provenance_or_stale_previous_release_fails(self):
         self.git("tag", "v1.0.1")

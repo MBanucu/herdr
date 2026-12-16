@@ -23,6 +23,7 @@ from scripts.changelog import (
     prepare_release,
     read_endpoint_protocol_generation,
     read_protocol_version,
+    validate_latest_manifest,
 )
 
 
@@ -40,7 +41,8 @@ def release_sha256() -> dict[str, str]:
     }
 
 
-def release_assets_with_digests() -> list[dict[str, str]]:
+def release_assets_with_digests(version: str = "0.1.1") -> list[dict[str, str]]:
+    urls = default_release_assets(version)
     return [
         {
             "name": (
@@ -48,7 +50,7 @@ def release_assets_with_digests() -> list[dict[str, str]]:
                 if target == "windows-x86_64"
                 else f"herdr-{target}"
             ),
-            "url": f"https://example.com/{target}{'.zip' if target == 'windows-x86_64' else ''}",
+            "url": urls[target],
             "digest": f"sha256:{digest * 64}",
         }
         for target, digest in (
@@ -159,7 +161,13 @@ class ChangelogScriptTests(unittest.TestCase):
                 "### Fixed\n- Two",
                 release_assets("0.1.2"),
                 release_sha256(),
-                releases={"0.1.1": {"notes": "### Fixed\n- One"}},
+                releases={
+                    "0.1.1": {
+                        "notes": "### Fixed\n- One",
+                        "assets": default_release_assets("0.1.1"),
+                        "sha256": release_sha256(),
+                    }
+                },
             )
         )
 
@@ -169,6 +177,7 @@ class ChangelogScriptTests(unittest.TestCase):
         self.assertEqual(manifest["releases"]["0.1.2"]["assets"], release_assets("0.1.2"))
         self.assertEqual(manifest["releases"]["0.1.1"]["notes"], "### Fixed\n- One")
         self.assertEqual(manifest["releases"]["0.1.1"]["assets"], default_release_assets("0.1.1"))
+        self.assertEqual(manifest["releases"]["0.1.1"]["sha256"], release_sha256())
 
     def test_build_latest_json_accepts_release_metadata_assets(self) -> None:
         assets = default_release_assets("0.1.1")
@@ -178,7 +187,13 @@ class ChangelogScriptTests(unittest.TestCase):
                 "### Fixed\n- Two",
                 release_assets("0.1.2"),
                 release_sha256(),
-                releases={"0.1.1": {"notes": "### Fixed\n- One", "assets": assets}},
+                releases={
+                    "0.1.1": {
+                        "notes": "### Fixed\n- One",
+                        "assets": assets,
+                        "sha256": release_sha256(),
+                    }
+                },
             )
         )
 
@@ -191,7 +206,14 @@ class ChangelogScriptTests(unittest.TestCase):
                 "### Fixed\n- Two",
                 release_assets("0.1.2"),
                 release_sha256(),
-                releases={"0.1.1": {"notes": "### Fixed\n- One", "protocol": 7}},
+                releases={
+                    "0.1.1": {
+                        "notes": "### Fixed\n- One",
+                        "protocol": 7,
+                        "assets": default_release_assets("0.1.1"),
+                        "sha256": release_sha256(),
+                    }
+                },
             )
         )
 
@@ -206,7 +228,9 @@ class ChangelogScriptTests(unittest.TestCase):
                 release_sha256(),
                 releases={
                     "0.1.1": {
-                        "notes": "### Breaking Changes\n- The client/server protocol is now version 7."
+                        "notes": "### Breaking Changes\n- The client/server protocol is now version 7.",
+                        "assets": default_release_assets("0.1.1"),
+                        "sha256": release_sha256(),
                     }
                 },
             )
@@ -220,6 +244,8 @@ class ChangelogScriptTests(unittest.TestCase):
                 "version": "0.1.1",
                 "protocol": 3,
                 "notes": "### Fixed\n- One",
+                "assets": default_release_assets("0.1.1"),
+                "sha256": release_sha256(),
                 "announcement": {
                     "id": "one",
                     "title": "One",
@@ -235,6 +261,7 @@ class ChangelogScriptTests(unittest.TestCase):
                     "notes": "### Fixed\n- One",
                     "protocol": 3,
                     "assets": default_release_assets("0.1.1"),
+                    "sha256": release_sha256(),
                     "announcement": {
                         "id": "one",
                         "title": "One",
@@ -250,9 +277,19 @@ class ChangelogScriptTests(unittest.TestCase):
                 "version": "0.1.2",
                 "protocol": read_protocol_version(),
                 "notes": "### Fixed\n- Root",
+                "assets": default_release_assets("0.1.2"),
+                "sha256": release_sha256(),
                 "releases": {
-                    "0.1.2": {"notes": "### Fixed\n- Stale"},
-                    "0.1.1": {"notes": "### Fixed\n- One"},
+                    "0.1.2": {
+                        "notes": "### Fixed\n- Stale",
+                        "assets": default_release_assets("0.1.2"),
+                        "sha256": release_sha256(),
+                    },
+                    "0.1.1": {
+                        "notes": "### Fixed\n- One",
+                        "assets": default_release_assets("0.1.1"),
+                        "sha256": release_sha256(),
+                    },
                 },
             }
         )
@@ -352,12 +389,7 @@ class ChangelogScriptTests(unittest.TestCase):
                 "protocol": read_protocol_version(),
                 "endpoint_generation": read_endpoint_protocol_generation(),
                 "notes": "### Fixed\n- One",
-                "assets": {
-                    "linux-x86_64": "https://example.com/linux-x86_64",
-                    "linux-aarch64": "https://example.com/linux-aarch64",
-                    "windows-x86_64": "https://example.com/windows-x86_64.zip",
-                    "termux-aarch64": "https://example.com/termux-aarch64",
-                },
+                "assets": default_release_assets("0.1.1"),
                 "sha256": release_sha256(),
             },
         )
@@ -443,32 +475,29 @@ class ChangelogScriptTests(unittest.TestCase):
         ensure_manifest_is_outdated({"version": "0.1.0"}, "0.1.1")
 
     def test_canonicalize_manifest_requires_all_asset_targets(self) -> None:
+        assets = release_assets("0.1.1")
+        assets.pop("termux-aarch64")
         with self.assertRaisesRegex(ChangelogError, "missing asset URL for termux-aarch64"):
             canonicalize_manifest(
                 {
                     "version": "0.1.1",
                     "protocol": read_protocol_version(),
                     "notes": "### Fixed\n- One",
-                    "assets": {
-                        "linux-x86_64": "https://example.com/linux-x86_64",
-                        "linux-aarch64": "https://example.com/linux-aarch64",
-                        "windows-x86_64": "https://example.com/windows-x86_64.zip",
-                    },
+                    "assets": assets,
                 },
                 "test manifest",
             )
 
     def test_ensure_manifest_matches_expected_normalizes_whitespace(self) -> None:
+        assets = release_assets("0.1.1")
         actual = {
             "version": "v0.1.1",
             "protocol": read_protocol_version(),
             "endpoint_generation": read_endpoint_protocol_generation(),
             "notes": "\n### Fixed\n- One\n",
             "assets": {
-                "linux-x86_64": " https://example.com/linux-x86_64 ",
-                "linux-aarch64": "https://example.com/linux-aarch64",
-                "windows-x86_64": "https://example.com/windows-x86_64.zip",
-                "termux-aarch64": "https://example.com/termux-aarch64",
+                **assets,
+                "linux-x86_64": f" {assets['linux-x86_64']} ",
             },
             "sha256": release_sha256(),
         }
@@ -477,12 +506,7 @@ class ChangelogScriptTests(unittest.TestCase):
             "protocol": read_protocol_version(),
             "endpoint_generation": read_endpoint_protocol_generation(),
             "notes": "### Fixed\n- One",
-            "assets": {
-                "linux-x86_64": "https://example.com/linux-x86_64",
-                "linux-aarch64": "https://example.com/linux-aarch64",
-                "windows-x86_64": "https://example.com/windows-x86_64.zip",
-                "termux-aarch64": "https://example.com/termux-aarch64",
-            },
+            "assets": assets,
             "sha256": release_sha256(),
         }
 
@@ -501,6 +525,7 @@ class ChangelogScriptTests(unittest.TestCase):
                 "releases": {
                     "0.1.1": {
                         "notes": "### Fixed\n- One",
+                        "protocol": read_protocol_version(),
                         "assets": assets,
                         "sha256": release_sha256(),
                     }
@@ -510,6 +535,15 @@ class ChangelogScriptTests(unittest.TestCase):
         )
 
     def test_current_release_assets_must_match_top_level_assets(self) -> None:
+        upstream_assets = {
+            target: f"https://github.com/herdrdev/herdr/releases/download/v0.1.1/{name}"
+            for target, name in {
+                "linux-x86_64": "herdr-linux-x86_64",
+                "linux-aarch64": "herdr-linux-aarch64",
+                "macos-x86_64": "herdr-macos-x86_64",
+                "macos-aarch64": "herdr-macos-aarch64",
+            }.items()
+        }
         with self.assertRaisesRegex(ChangelogError, "assets must match top-level assets"):
             ensure_current_release_assets_are_mirrored(
                 {
@@ -521,8 +555,9 @@ class ChangelogScriptTests(unittest.TestCase):
                     "releases": {
                         "0.1.1": {
                             "notes": "### Fixed\n- One",
-                            "assets": release_assets("0.1.0"),
-                            "sha256": release_sha256(),
+                            "protocol": read_protocol_version(),
+                            "assets": upstream_assets,
+                            "sha256": {target: "9" * 64 for target in upstream_assets},
                         }
                     },
                 },
@@ -536,24 +571,14 @@ class ChangelogScriptTests(unittest.TestCase):
                     "version": "0.1.1",
                     "protocol": read_protocol_version(),
                     "notes": "### Fixed\n- Different",
-                    "assets": {
-                        "linux-x86_64": "https://example.com/linux-x86_64",
-                        "linux-aarch64": "https://example.com/linux-aarch64",
-                        "windows-x86_64": "https://example.com/windows-x86_64.zip",
-                        "termux-aarch64": "https://example.com/termux-aarch64",
-                    },
+                    "assets": release_assets("0.1.1"),
                     "sha256": release_sha256(),
                 },
                 {
                     "version": "0.1.1",
                     "protocol": read_protocol_version(),
                     "notes": "### Fixed\n- One",
-                    "assets": {
-                        "linux-x86_64": "https://example.com/linux-x86_64",
-                        "linux-aarch64": "https://example.com/linux-aarch64",
-                        "windows-x86_64": "https://example.com/windows-x86_64.zip",
-                        "termux-aarch64": "https://example.com/termux-aarch64",
-                    },
+                    "assets": release_assets("0.1.1"),
                     "sha256": release_sha256(),
                 },
                 "test manifest",

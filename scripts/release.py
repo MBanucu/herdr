@@ -8,8 +8,10 @@ import tomllib
 from pathlib import Path
 
 try:
+    from scripts.changelog import ChangelogError, validate_latest_manifest
     from scripts.fork_release_profile import FORK_RELEASE_PROFILE
 except ModuleNotFoundError:  # executed directly from scripts/
+    from changelog import ChangelogError, validate_latest_manifest
     from fork_release_profile import FORK_RELEASE_PROFILE
 
 
@@ -130,7 +132,14 @@ def tag_metadata(tag: str) -> tuple[str, str]:
 def validate_release(preview_tag: str, candidate: str, version: str, previous: str, repo: str) -> str:
     preview = published_preview(preview_tag, repo)
     validate_diff(preview, candidate, version)
-    current = json.loads(git("show", "origin/master:distribution/latest.json"))["version"]
+    current_manifest = json.loads(
+        git("show", "origin/master:distribution/latest.json")
+    )
+    try:
+        validate_latest_manifest(current_manifest)
+    except ChangelogError as exc:
+        raise ValueError(f"invalid distribution/latest.json: {exc}") from exc
+    current = current_manifest["version"]
     if version_tuple(version) <= version_tuple(previous.removeprefix("v")):
         raise ValueError("stable version must increase from Previous-Stable")
     if current == version:

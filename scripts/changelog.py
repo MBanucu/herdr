@@ -29,6 +29,31 @@ CORE_ASSET_TARGETS = FORK_RELEASE_PROFILE.asset_targets
 REQUIRED_ASSET_TARGETS = FORK_RELEASE_PROFILE.asset_targets
 ASSET_TARGETS = FORK_RELEASE_PROFILE.asset_targets
 EXPECTED_ASSET_NAMES = FORK_RELEASE_PROFILE.asset_names()
+UPSTREAM_RELEASE_REPO = "herdrdev/herdr"
+UPSTREAM_ASSET_TARGETS = (
+    "linux-x86_64",
+    "linux-aarch64",
+    "macos-x86_64",
+    "macos-aarch64",
+    "windows-x86_64",
+)
+UPSTREAM_EXPECTED_ASSET_NAMES = {
+    "linux-x86_64": "herdr-linux-x86_64",
+    "linux-aarch64": "herdr-linux-aarch64",
+    "macos-x86_64": "herdr-macos-x86_64",
+    "macos-aarch64": "herdr-macos-aarch64",
+    "windows-x86_64": "herdr-windows-x86_64.zip",
+}
+RELEASE_ASSET_URL_RE = re.compile(
+    r"^https://github\.com/(?P<repo>[^/\s]+/[^/\s]+)/releases/download/"
+    r"(?P<tag>[^/\s]+)/(?P<name>[^/\s]+)$"
+)
+DOWNLOAD_URL_RE = re.compile(
+    r"https://github\.com/(?P<repo>[^/\s]+/[^/\s]+)/releases/download/"
+    r"(?P<tag>[^/\s)\"']+)/"
+)
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 
 
 @dataclass(frozen=True)
@@ -184,33 +209,122 @@ def infer_protocol_from_notes(notes: str) -> int | None:
     return int(match.group(1))
 
 
-def normalize_assets(
-    value: Any,
-    label: str,
-    required_targets: tuple[str, ...] = REQUIRED_ASSET_TARGETS,
-) -> dict[str, str]:
-    if not isinstance(value, dict):
-        raise ChangelogError(f"{label} must be an object")
+def reject_preview_urls(value: Any, label: str) -> None:
+    if isinstance(value, str):
+        if "/releases/download/preview-" in value or "preview.json" in value:
+            raise ChangelogError(f"{label} contains a preview URL: {value}")
+    elif isinstance(value, dict):
+        for item in value.values():
+            reject_preview_urls(item, label)
+    elif isinstance(value, list):
+        for item in value:
+            reject_preview_urls(item, label)
 
-    missing_targets = [target for target in required_targets if target not in value]
-    if missing_targets:
-        raise ChangelogError(f"{label} is missing asset URL for {', '.join(missing_targets)}")
 
-    normalized_assets: dict[str, str] = {}
-    for target in ASSET_TARGETS:
-        if target not in value:
-            continue
-        url = value.get(target)
-        if not isinstance(url, str) or not url.strip():
+def reject_mismatched_release_urls(value: Any, label: str, version: str) -> None:
+    expected_tag = f"v{normalize_version(version)}"
+    if isinstance(value, str):
+        for match in DOWNLOAD_URL_RE.finditer(value):
+            tag = match.group("tag")
+            if tag != expected_tag:
+                raise ChangelogError(
+                    f"{label} contains release URL tag {tag} that does not match {expected_tag}"
+                )
+    elif isinstance(value, dict):
+        for item in value.values():
+            reject_mismatched_release_urls(item, label, version)
+    elif isinstance(value, list):
+        for item in value:
+            reject_mismatched_release_urls(item, label, version)
+
+
+def release_origin_for_assets(
+    value: Any, version: str, label: str
+) -> tuple[str, dict[str, str]]:
+    if not isinstance(value, dict) or not value:
+        raise ChangelogError(f"{label} must be an object with at least one asset URL")
+
+    normalized_version = normalize_version(version)
+    expected_tag = f"v{normalized_version}"
+    origins: set[str] = set()
+    normalized: dict[str, str] = {}
+
+    for target, raw_url in value.items():
+        if not isinstance(target, str) or not target.strip():
+            raise ChangelogError(f"{label} contains an invalid asset target")
+        if target not in ASSET_TARGETS and target not in UPSTREAM_ASSET_TARGETS:
+            raise ChangelogError(f"{label} has unsupported asset target {target}")
+        if not isinstance(raw_url, str) or not raw_url.strip():
             raise ChangelogError(f"{label} is missing asset URL for {target}")
-        normalized_assets[target] = url.strip()
-    return normalized_assets
+        url = raw_url.strip()
+        reject_preview_urls(url, f"{label} asset {target}")
+        match = RELEASE_ASSET_URL_RE.fullmatch(url)
+        if not match:
+            if target in {"macos-x86_64", "macos-aarch64"}:
+                raise ChangelogError(f"{label} has unsupported asset target {target}")
+            raise ChangelogError(f"{label} has invalid asset URL for {target}: {url}")
+        repo = match.group("repo")
+        tag = match.group("tag")
+        name = match.group("name")
+        if repo == DEFAULT_RELEASE_REPO:
+            origin = "fork"
+            expected_name = EXPECTED_ASSET_NAMES.get(target)
+            if expected_name is None:
+                raise ChangelogError(f"{label} has unsupported asset target {target}")
+        elif repo == UPSTREAM_RELEASE_REPO:
+            origin = "upstream"
+            if target == "termux-aarch64":
+                raise ChangelogError(
+                    f"{label} contains fork-only asset target termux-aarch64"
+                )
+            expected_name = UPSTREAM_EXPECTED_ASSET_NAMES.get(target)
+            if expected_name is None:
+                raise ChangelogError(f"{label} has unsupported asset target {target}")
+        else:
+            raise ChangelogError(
+                f"{label} uses unsupported release repository {repo} for {target}"
+            )
+        if tag != expected_tag:
+            raise ChangelogError(
+                f"{label} asset {target} URL tag {tag} does not match {expected_tag}"
+            )
+        if name != expected_name:
+            raise ChangelogError(
+                f"{label} asset {target} URL name {name} does not match {expected_name}"
+            )
+        normalized[target] = url
+        origins.add(origin)
+
+    if len(origins) != 1:
+        raise ChangelogError(f"{label} mixes release origins")
+    origin = next(iter(origins))
+    if origin == "fork":
+        missing = [target for target in ASSET_TARGETS if target not in normalized]
+        if missing:
+            raise ChangelogError(
+                f"{label} is missing asset URL for {', '.join(missing)}"
+            )
+        ordered = {target: normalized[target] for target in ASSET_TARGETS}
+    else:
+        ordered = {
+            target: normalized[target]
+            for target in UPSTREAM_ASSET_TARGETS
+            if target in normalized
+        }
+    return origin, ordered
+
+
+def normalize_assets(value: Any, label: str, version: str) -> dict[str, str]:
+    _, ordered = release_origin_for_assets(value, version, label)
+    return ordered
 
 
 def reject_unsupported_asset_targets(value: Any, label: str) -> None:
     if not isinstance(value, dict):
         return
-    unsupported = sorted(set(value) - set(ASSET_TARGETS))
+    unsupported = sorted(
+        set(value) - set(ASSET_TARGETS) - set(UPSTREAM_ASSET_TARGETS)
+    )
     if unsupported:
         raise ChangelogError(f"{label} has unsupported asset target {unsupported[0]}")
 
@@ -218,22 +332,31 @@ def reject_unsupported_asset_targets(value: Any, label: str) -> None:
 def normalize_sha256(
     value: Any,
     label: str,
-    required_targets: tuple[str, ...] = REQUIRED_ASSET_TARGETS,
-) -> dict[str, str]:
+    asset_targets: tuple[str, ...],
+    *,
+    required: bool = True,
+) -> dict[str, str] | None:
+    if value is None:
+        if required:
+            raise ChangelogError(f"{label} must be an object")
+        return None
     if not isinstance(value, dict):
         raise ChangelogError(f"{label} must be an object")
 
-    missing_targets = [target for target in required_targets if target not in value]
+    missing_targets = [target for target in asset_targets if target not in value]
     if missing_targets:
         raise ChangelogError(f"{label} has invalid SHA-256 for {missing_targets[0]}")
+    extra_targets = sorted(set(value) - set(asset_targets))
+    if extra_targets:
+        raise ChangelogError(
+            f"{label} has SHA-256 for unexpected asset target {extra_targets[0]}"
+        )
 
     checksums: dict[str, str] = {}
-    for target in ASSET_TARGETS:
-        if target not in value:
-            continue
+    for target in asset_targets:
         checksum = value.get(target)
-        if not isinstance(checksum, str) or re.fullmatch(
-            r"[0-9a-f]{64}", checksum.strip()
+        if not isinstance(checksum, str) or SHA256_RE.fullmatch(
+            checksum.strip()
         ) is None:
             raise ChangelogError(f"{label} has invalid SHA-256 for {target}")
         checksums[target] = checksum.strip()
@@ -256,6 +379,9 @@ def normalize_release_metadata(value: Any, label: str, version: str) -> dict[str
     if extra_keys:
         raise ChangelogError(f"{label} has unsupported field(s): {', '.join(extra_keys)}")
 
+    reject_preview_urls(value, label)
+    reject_mismatched_release_urls(value, label, version)
+
     notes = value.get("notes")
     if not isinstance(notes, str) or not notes.strip():
         raise ChangelogError(f"{label} is missing non-empty release notes")
@@ -263,7 +389,7 @@ def normalize_release_metadata(value: Any, label: str, version: str) -> dict[str
     metadata: dict[str, Any] = {"notes": notes.strip()}
     protocol = value.get("protocol")
     if protocol is not None:
-        if not isinstance(protocol, int):
+        if not isinstance(protocol, int) or isinstance(protocol, bool):
             raise ChangelogError(f"{label}.protocol must be an integer")
         metadata["protocol"] = protocol
     else:
@@ -272,22 +398,31 @@ def normalize_release_metadata(value: Any, label: str, version: str) -> dict[str
             metadata["protocol"] = inferred_protocol
     endpoint_generation = value.get("endpoint_generation")
     if endpoint_generation is not None:
-        if not isinstance(endpoint_generation, int):
+        if not isinstance(endpoint_generation, int) or isinstance(
+            endpoint_generation, bool
+        ):
             raise ChangelogError(f"{label}.endpoint_generation must be an integer")
         metadata["endpoint_generation"] = endpoint_generation
     if "assets" in value:
-        metadata["assets"] = normalize_assets(
-            value.get("assets"),
-            f"{label}.assets",
-            required_targets=CORE_ASSET_TARGETS,
+        origin, ordered_assets = release_origin_for_assets(
+            value.get("assets"), version, f"{label}.assets"
         )
     else:
-        metadata["assets"] = default_release_assets(version)
+        origin = "fork"
+        ordered_assets = default_release_assets(version)
+    metadata["assets"] = ordered_assets
     if "sha256" in value:
-        metadata["sha256"] = normalize_sha256(
+        normalized_sha = normalize_sha256(
             value.get("sha256"),
             f"{label}.sha256",
-            required_targets=CORE_ASSET_TARGETS,
+            tuple(ordered_assets),
+            required=True,
+        )
+        if normalized_sha is not None:
+            metadata["sha256"] = normalized_sha
+    elif origin == "fork":
+        raise ChangelogError(
+            f"{label}.sha256 is required for fork release assets"
         )
     announcement = normalize_announcement(value.get("announcement"), label)
     if announcement is not None:
@@ -306,13 +441,130 @@ def normalize_releases(value: Any) -> dict[str, dict[str, Any]]:
         if not isinstance(raw_version, str) or not raw_version.strip():
             raise ChangelogError("releases contains an empty version key")
         version = normalize_version(raw_version)
-        parse_version(version)
-        releases[version] = normalize_release_metadata(raw_metadata, f"releases.{version}", version)
+        if not SEMVER_RE.fullmatch(version):
+            raise ChangelogError(f"invalid version: {raw_version}")
+        releases[version] = normalize_release_metadata(
+            raw_metadata, f"releases.{version}", version
+        )
 
     return {
         version: releases[version]
         for version in sorted(releases, key=parse_version, reverse=True)
     }
+
+
+def validate_latest_manifest(
+    manifest: Any, repo: str = DEFAULT_RELEASE_REPO
+) -> None:
+    if repo != DEFAULT_RELEASE_REPO:
+        raise ChangelogError(
+            f"unsupported fork repository {repo}; expected {DEFAULT_RELEASE_REPO}"
+        )
+    if not isinstance(manifest, dict):
+        raise ChangelogError("stable manifest must be an object")
+
+    allowed_root_keys = {
+        "version",
+        "protocol",
+        "endpoint_generation",
+        "notes",
+        "assets",
+        "sha256",
+        "announcement",
+        "releases",
+    }
+    extra_root = sorted(set(manifest) - allowed_root_keys)
+    if extra_root:
+        raise ChangelogError(
+            f"stable manifest has unsupported field(s): {', '.join(extra_root)}"
+        )
+    required_root = {
+        "version",
+        "protocol",
+        "endpoint_generation",
+        "notes",
+        "assets",
+        "sha256",
+        "releases",
+    }
+    missing_root = sorted(required_root - set(manifest))
+    if missing_root:
+        raise ChangelogError(
+            f"stable manifest is missing required field(s): {', '.join(missing_root)}"
+        )
+
+    version = manifest.get("version")
+    if not isinstance(version, str) or not SEMVER_RE.fullmatch(version):
+        raise ChangelogError("stable manifest version must be semver")
+    protocol = manifest.get("protocol")
+    if not isinstance(protocol, int) or isinstance(protocol, bool):
+        raise ChangelogError("stable manifest protocol must be an integer")
+    endpoint_generation = manifest.get("endpoint_generation")
+    if not isinstance(endpoint_generation, int) or isinstance(
+        endpoint_generation, bool
+    ):
+        raise ChangelogError("stable manifest endpoint_generation must be an integer")
+    notes = manifest.get("notes")
+    if not isinstance(notes, str) or not notes.strip():
+        raise ChangelogError("stable manifest notes must be non-empty")
+    reject_preview_urls(manifest, "stable manifest")
+    reject_mismatched_release_urls(
+        {key: value for key, value in manifest.items() if key != "releases"},
+        "stable manifest",
+        version,
+    )
+
+    root_origin, root_assets = release_origin_for_assets(
+        manifest.get("assets"), version, "stable manifest assets"
+    )
+    root_sha256 = normalize_sha256(
+        manifest.get("sha256"),
+        "stable manifest sha256",
+        tuple(root_assets),
+        required=True,
+    )
+    announcement = normalize_announcement(
+        manifest.get("announcement"), "stable manifest"
+    )
+
+    raw_releases = manifest.get("releases")
+    if not isinstance(raw_releases, dict) or not raw_releases:
+        raise ChangelogError("stable manifest releases must be a non-empty object")
+    normalized_releases = normalize_releases(raw_releases)
+    if version not in normalized_releases:
+        raise ChangelogError(
+            f"stable manifest is missing releases.{version} for current version"
+        )
+
+    root_metadata = {
+        "notes": notes.strip(),
+        "protocol": protocol,
+        "endpoint_generation": endpoint_generation,
+        "assets": root_assets,
+        "sha256": root_sha256,
+    }
+    if announcement is not None:
+        root_metadata["announcement"] = announcement
+    current_metadata = normalized_releases[version]
+    for field in (
+        "notes",
+        "protocol",
+        "endpoint_generation",
+        "assets",
+        "sha256",
+    ):
+        if current_metadata.get(field) != root_metadata.get(field):
+            raise ChangelogError(
+                f"stable manifest releases.{version}.{field} must match top-level {field}"
+            )
+    if announcement is not None and current_metadata.get("announcement") != announcement:
+        raise ChangelogError(
+            f"stable manifest releases.{version}.announcement must match top-level announcement"
+        )
+
+    if root_origin == "fork":
+        if tuple(root_assets) != ASSET_TARGETS:
+            raise ChangelogError("active fork stable entry must contain exactly four assets")
 
 
 def build_latest_json(
@@ -326,6 +578,8 @@ def build_latest_json(
     endpoint_generation: int | None = None,
 ) -> str:
     normalized_version = normalize_version(version)
+    if not SEMVER_RE.fullmatch(normalized_version):
+        raise ChangelogError(f"invalid version: {version}")
     normalized_notes = notes.strip()
     if not normalized_notes:
         raise ChangelogError("release notes are empty")
@@ -333,10 +587,11 @@ def build_latest_json(
     if protocol is None:
         protocol = read_protocol_version()
 
-    reject_unsupported_asset_targets(assets, "assets")
-    reject_unsupported_asset_targets(sha256, "sha256")
-    ordered_assets = normalize_assets(assets, "assets")
-    ordered_sha256 = normalize_sha256(sha256, "sha256")
+    origin, ordered_assets = release_origin_for_assets(assets, normalized_version, "assets")
+    if origin != "fork":
+        raise ChangelogError("active stable release assets must use fork release URLs")
+    ordered_sha256 = normalize_sha256(sha256, "sha256", tuple(ordered_assets), required=True)
+    assert ordered_sha256 is not None
     normalized_announcement = normalize_announcement(announcement, "root")
     archived_releases = normalize_releases(releases)
     if endpoint_generation is None:
@@ -346,8 +601,8 @@ def build_latest_json(
         "protocol": protocol,
         "endpoint_generation": endpoint_generation,
         "assets": ordered_assets,
+        "sha256": ordered_sha256,
     }
-    current_metadata["sha256"] = ordered_sha256
     if normalized_announcement is not None:
         current_metadata["announcement"] = normalized_announcement
     archived_releases[normalized_version] = current_metadata
@@ -362,12 +617,12 @@ def build_latest_json(
         "endpoint_generation": endpoint_generation,
         "notes": normalized_notes,
         "assets": ordered_assets,
+        "sha256": ordered_sha256,
     }
-    manifest["sha256"] = ordered_sha256
     if normalized_announcement is not None:
         manifest["announcement"] = normalized_announcement
     manifest["releases"] = archived_releases
-
+    validate_latest_manifest(manifest)
     return json.dumps(manifest, indent=2) + "\n"
 
 
@@ -443,13 +698,28 @@ def manifest_from_release_payload(
         manifest_assets[target] = url
         manifest_sha256[target] = digest_match.group(1)
 
+    origin, ordered_assets = release_origin_for_assets(
+        manifest_assets, normalized_version, f"GitHub release v{normalized_version}"
+    )
+    if origin != "fork":
+        raise ChangelogError(
+            f"GitHub release v{normalized_version} assets must use fork release URLs"
+        )
+    ordered_sha256 = normalize_sha256(
+        manifest_sha256,
+        f"GitHub release v{normalized_version} sha256",
+        tuple(ordered_assets),
+        required=True,
+    )
+    assert ordered_sha256 is not None
+
     return {
         "version": normalized_version,
         "protocol": protocol if protocol is not None else read_protocol_version(),
         "endpoint_generation": endpoint_generation if endpoint_generation is not None else read_endpoint_protocol_generation(),
         "notes": notes,
-        "assets": manifest_assets,
-        "sha256": manifest_sha256,
+        "assets": ordered_assets,
+        "sha256": ordered_sha256,
     }
 
 
@@ -457,29 +727,46 @@ def canonicalize_manifest(manifest: dict[str, Any], label: str) -> dict[str, Any
     version = manifest.get("version")
     if not isinstance(version, str) or not version.strip():
         raise ChangelogError(f"{label} is missing a string version")
+    normalized_version = normalize_version(version)
+    if not SEMVER_RE.fullmatch(normalized_version):
+        raise ChangelogError(f"{label} has invalid version: {version}")
 
     notes = manifest.get("notes")
     if not isinstance(notes, str) or not notes.strip():
         raise ChangelogError(f"{label} is missing non-empty release notes")
 
     protocol = manifest.get("protocol")
-    if not isinstance(protocol, int):
+    if not isinstance(protocol, int) or isinstance(protocol, bool):
         raise ChangelogError(f"{label} is missing an integer protocol")
     endpoint_generation = manifest.get("endpoint_generation")
-    if endpoint_generation is not None and not isinstance(endpoint_generation, int):
+    if endpoint_generation is not None and (
+        not isinstance(endpoint_generation, int) or isinstance(endpoint_generation, bool)
+    ):
         raise ChangelogError(f"{label} endpoint_generation must be an integer")
 
+    reject_preview_urls(manifest, label)
+    reject_mismatched_release_urls(
+        {key: value for key, value in manifest.items() if key != "releases"},
+        label,
+        normalized_version,
+    )
     assets = manifest.get("assets")
     if not isinstance(assets, dict):
         raise ChangelogError(f"{label} is missing an assets object")
 
-    reject_unsupported_asset_targets(assets, f"{label} assets")
-    reject_unsupported_asset_targets(manifest.get("sha256"), f"{label} sha256")
-    normalized_assets = normalize_assets(assets, f"{label} assets")
-    normalized_sha256 = normalize_sha256(manifest.get("sha256"), f"{label} sha256")
+    _, normalized_assets = release_origin_for_assets(
+        assets, normalized_version, f"{label} assets"
+    )
+    normalized_sha256 = normalize_sha256(
+        manifest.get("sha256"),
+        f"{label} sha256",
+        tuple(normalized_assets),
+        required=True,
+    )
+    assert normalized_sha256 is not None
 
     canonical = {
-        "version": normalize_version(version),
+        "version": normalized_version,
         "protocol": protocol,
         "notes": notes.strip(),
         "assets": normalized_assets,
@@ -510,14 +797,11 @@ def ensure_current_release_assets_are_mirrored(manifest: dict[str, Any], label: 
     metadata = releases.get(canonical["version"])
     if metadata is None:
         raise ChangelogError(f"{label} is missing releases.{canonical['version']}")
-    if metadata.get("assets") != canonical["assets"]:
-        raise ChangelogError(
-            f"{label} releases.{canonical['version']}.assets must match top-level assets"
-        )
-    if metadata.get("sha256") != canonical["sha256"]:
-        raise ChangelogError(
-            f"{label} releases.{canonical['version']}.sha256 must match top-level sha256"
-        )
+    for field in ("notes", "protocol", "endpoint_generation", "assets", "sha256"):
+        if metadata.get(field) != canonical.get(field):
+            raise ChangelogError(
+                f"{label} releases.{canonical['version']}.{field} must match top-level {field}"
+            )
 
 
 def load_text(path: Path) -> str:
@@ -549,33 +833,24 @@ def archived_releases_from_current_manifest(manifest: dict[str, Any]) -> dict[st
     notes = manifest.get("notes")
     if isinstance(version, str) and version.strip() and isinstance(notes, str) and notes.strip():
         normalized_version = normalize_version(version)
-        metadata: dict[str, Any] = {"notes": notes.strip()}
+        raw_metadata: dict[str, Any] = {"notes": notes.strip()}
         protocol = manifest.get("protocol")
-        if isinstance(protocol, int):
-            metadata["protocol"] = protocol
+        if isinstance(protocol, int) and not isinstance(protocol, bool):
+            raw_metadata["protocol"] = protocol
         endpoint_generation = manifest.get("endpoint_generation")
-        if isinstance(endpoint_generation, int):
-            metadata["endpoint_generation"] = endpoint_generation
-        assets = manifest.get("assets")
-        if isinstance(assets, dict):
-            metadata["assets"] = normalize_assets(
-                assets,
-                "current root assets",
-                required_targets=CORE_ASSET_TARGETS,
-            )
-        else:
-            metadata["assets"] = default_release_assets(normalized_version)
-        sha256 = manifest.get("sha256")
-        if isinstance(sha256, dict):
-            metadata["sha256"] = normalize_sha256(
-                sha256,
-                "current root sha256",
-                required_targets=CORE_ASSET_TARGETS,
-            )
-        announcement = normalize_announcement(manifest.get("announcement"), "current root")
-        if announcement is not None:
-            metadata["announcement"] = announcement
-        releases[normalized_version] = metadata
+        if isinstance(endpoint_generation, int) and not isinstance(
+            endpoint_generation, bool
+        ):
+            raw_metadata["endpoint_generation"] = endpoint_generation
+        if "assets" in manifest:
+            raw_metadata["assets"] = manifest.get("assets")
+        if "sha256" in manifest:
+            raw_metadata["sha256"] = manifest.get("sha256")
+        if "announcement" in manifest:
+            raw_metadata["announcement"] = manifest.get("announcement")
+        releases[normalized_version] = normalize_release_metadata(
+            raw_metadata, "current root", normalized_version
+        )
 
     return {
         release_version: releases[release_version]
@@ -741,6 +1016,7 @@ def cmd_sync_latest_json(args: argparse.Namespace) -> int:
         releases=archived_releases_from_current_manifest(current_manifest),
         endpoint_generation=args.endpoint_generation,
     )
+    validate_latest_manifest(json.loads(output))
     write_text(manifest_path, output)
     if announcement is not None:
         write_text(announcement_path, "null\n")
@@ -765,6 +1041,13 @@ def cmd_sync_latest_json(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_validate_latest_json(args: argparse.Namespace) -> int:
+    manifest = load_json(Path(args.manifest))
+    validate_latest_manifest(manifest, repo=args.repo)
+    print(f"stable manifest ({args.manifest}): OK")
+    return 0
+
+
 def cmd_validate_product_announcement(args: argparse.Namespace) -> int:
     announcement = load_product_announcement(Path(args.path))
     if announcement is None:
@@ -782,6 +1065,7 @@ def cmd_verify_release_state(args: argparse.Namespace) -> int:
     expected_manifest = manifest_from_release_payload(release_payload, version, args.protocol, args.endpoint_generation)
 
     local_raw_manifest = load_json(Path(args.output))
+    validate_latest_manifest(local_raw_manifest)
     local_manifest = ensure_manifest_matches_expected(
         local_raw_manifest,
         expected_manifest,
@@ -792,6 +1076,7 @@ def cmd_verify_release_state(args: argparse.Namespace) -> int:
     print(f"local manifest ({args.output}): OK")
 
     live_raw_manifest = fetch_remote_json(args.live_url, args.live_url)
+    validate_latest_manifest(live_raw_manifest)
     live_manifest = ensure_manifest_matches_expected(
         live_raw_manifest,
         expected_manifest,
@@ -836,6 +1121,14 @@ def build_parser() -> argparse.ArgumentParser:
     sync_latest_json.add_argument("--protocol", type=int)
     sync_latest_json.add_argument("--endpoint-generation", type=int)
     sync_latest_json.set_defaults(func=cmd_sync_latest_json)
+
+    validate_latest = subparsers.add_parser(
+        "validate-latest-json",
+        help="Validate stable distribution/latest.json invariants",
+    )
+    validate_latest.add_argument("--manifest", default=str(DEFAULT_LATEST_JSON_PATH))
+    validate_latest.add_argument("--repo", default=DEFAULT_RELEASE_REPO)
+    validate_latest.set_defaults(func=cmd_validate_latest_json)
 
     validate_product_announcement = subparsers.add_parser(
         "validate-product-announcement",

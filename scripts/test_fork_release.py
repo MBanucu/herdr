@@ -11,11 +11,12 @@ from scripts import changelog, fork_release_profile, preview, release
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def release_assets_with_digests() -> list[dict[str, str]]:
+def release_assets_with_digests(version: str = "0.1.1") -> list[dict[str, str]]:
+    urls = changelog.default_release_assets(version)
     return [
         {
             "name": name,
-            "url": f"https://example.com/{target}",
+            "url": urls[target],
             "digest": f"sha256:{digest * 64}",
         }
         for target, name, digest in (
@@ -25,6 +26,15 @@ def release_assets_with_digests() -> list[dict[str, str]]:
             ("termux-aarch64", "herdr-termux-aarch64", "f"),
         )
     ]
+
+
+def release_sha256() -> dict[str, str]:
+    return {
+        "linux-x86_64": "a" * 64,
+        "linux-aarch64": "b" * 64,
+        "windows-x86_64": "e" * 64,
+        "termux-aarch64": "f" * 64,
+    }
 
 
 class ForkReleaseProfileTests(unittest.TestCase):
@@ -83,12 +93,7 @@ class ForkReleaseProfileTests(unittest.TestCase):
         manifest = changelog.manifest_from_release_payload(payload, "0.1.1")
         self.assertEqual(
             manifest["assets"],
-            {
-                "linux-x86_64": "https://example.com/linux-x86_64",
-                "linux-aarch64": "https://example.com/linux-aarch64",
-                "windows-x86_64": "https://example.com/windows-x86_64",
-                "termux-aarch64": "https://example.com/termux-aarch64",
-            },
+            changelog.default_release_assets("0.1.1"),
         )
         self.assertEqual(manifest["sha256"]["termux-aarch64"], "f" * 64)
         self.assertNotIn("macos-x86_64", manifest["assets"])
@@ -183,6 +188,199 @@ class ForkReleaseProfileTests(unittest.TestCase):
             published(missing_asset)
 
 
+class ForkManifestInvariantTests(unittest.TestCase):
+    def build_manifest(self, **overrides) -> dict:
+        args = {
+            "version": "0.1.2",
+            "notes": "### Fixed\n- Two",
+            "assets": changelog.default_release_assets("0.1.2"),
+            "sha256": {
+                "linux-x86_64": "c" * 64,
+                "linux-aarch64": "d" * 64,
+                "windows-x86_64": "1" * 64,
+                "termux-aarch64": "2" * 64,
+            },
+            "protocol": 22,
+            "endpoint_generation": 1,
+        }
+        args.update(overrides)
+        return json.loads(changelog.build_latest_json(**args))
+
+    def test_checked_in_manifests_pass_invariants(self) -> None:
+        latest = json.loads(
+            (REPO_ROOT / "distribution/latest.json").read_text(encoding="utf-8")
+        )
+        changelog.validate_latest_manifest(latest)
+        self.assertNotIn("preview-", json.dumps(latest))
+        self.assertEqual(
+            set(latest["releases"][latest["version"]]["assets"]),
+            set(latest["assets"]),
+        )
+        preview_manifest = json.loads(
+            (REPO_ROOT / "distribution/preview.json").read_text(encoding="utf-8")
+        )
+        preview.validate_preview_manifest(preview_manifest)
+        self.assertEqual(
+            set(preview_manifest["assets"]),
+            set(fork_release_profile.ASSET_TARGETS),
+        )
+
+    def test_stable_manifest_rejects_preview_urls_under_stable_versions(self) -> None:
+        manifest = self.build_manifest()
+        manifest["assets"]["termux-aarch64"] = (
+            "https://github.com/MBanucu/herdr/releases/download/"
+            "preview-2026-12-15-85b6e33a5447/herdr-termux-aarch64"
+        )
+        with self.assertRaisesRegex(changelog.ChangelogError, "preview URL"):
+            changelog.validate_latest_manifest(manifest)
+
+        manifest = self.build_manifest()
+        manifest["releases"]["0.1.2"]["notes"] = (
+            "See preview.json for details"
+        )
+        with self.assertRaisesRegex(changelog.ChangelogError, "preview URL"):
+            changelog.validate_latest_manifest(manifest)
+
+        manifest = self.build_manifest()
+        manifest["releases"]["0.1.2"]["assets"]["termux-aarch64"] = (
+            "https://github.com/MBanucu/herdr/releases/download/"
+            "preview-2026-12-15-85b6e33a5447/herdr-termux-aarch64"
+        )
+        with self.assertRaisesRegex(changelog.ChangelogError, "preview URL"):
+            changelog.validate_latest_manifest(manifest)
+
+    def test_stable_manifest_rejects_channel_tag_and_repository_mismatches(self) -> None:
+        manifest = self.build_manifest()
+        manifest["assets"]["linux-x86_64"] = (
+            "https://github.com/MBanucu/herdr/releases/download/v0.1.1/herdr-linux-x86_64"
+        )
+        with self.assertRaisesRegex(changelog.ChangelogError, "does not match v0.1.2"):
+            changelog.validate_latest_manifest(manifest)
+
+        manifest = self.build_manifest()
+        manifest["assets"]["linux-x86_64"] = (
+            "https://github.com/herdrdev/herdr/releases/download/v0.1.2/herdr-linux-x86_64"
+        )
+        with self.assertRaisesRegex(changelog.ChangelogError, "mixes release origins"):
+            changelog.validate_latest_manifest(manifest)
+
+        manifest = self.build_manifest()
+        manifest["assets"]["linux-x86_64"] = (
+            "https://github.com/other/herdr/releases/download/v0.1.2/herdr-linux-x86_64"
+        )
+        with self.assertRaisesRegex(changelog.ChangelogError, "unsupported release repository"):
+            changelog.validate_latest_manifest(manifest)
+
+        manifest = self.build_manifest()
+        manifest["assets"].pop("termux-aarch64")
+        manifest["sha256"].pop("termux-aarch64")
+        with self.assertRaisesRegex(changelog.ChangelogError, "missing asset URL for termux-aarch64"):
+            changelog.validate_latest_manifest(manifest)
+
+        manifest = self.build_manifest()
+        manifest["assets"]["macos-aarch64"] = (
+            "https://github.com/herdrdev/herdr/releases/download/v0.1.2/herdr-macos-aarch64"
+        )
+        with self.assertRaisesRegex(changelog.ChangelogError, "mixes release origins"):
+            changelog.validate_latest_manifest(manifest)
+
+    def test_stable_manifest_enforces_checksums_and_current_metadata_mirror(self) -> None:
+        manifest = self.build_manifest()
+        manifest["sha256"]["termux-aarch64"] = "F" * 64
+        with self.assertRaisesRegex(changelog.ChangelogError, "invalid SHA-256"):
+            changelog.validate_latest_manifest(manifest)
+
+        manifest = self.build_manifest()
+        manifest["sha256"].pop("termux-aarch64")
+        with self.assertRaisesRegex(changelog.ChangelogError, "invalid SHA-256"):
+            changelog.validate_latest_manifest(manifest)
+
+        for field, value in (
+            ("notes", "different notes"),
+            ("protocol", 23),
+            ("endpoint_generation", 2),
+        ):
+            with self.subTest(field=field):
+                manifest = self.build_manifest()
+                manifest["releases"]["0.1.2"][field] = value
+                with self.assertRaisesRegex(changelog.ChangelogError, f"{field} must match top-level"):
+                    changelog.validate_latest_manifest(manifest)
+
+        manifest = self.build_manifest()
+        manifest["releases"]["0.1.2"]["assets"] = {
+            target: (
+                f"https://github.com/herdrdev/herdr/releases/download/v0.1.2/{name}"
+            )
+            for target, name in changelog.UPSTREAM_EXPECTED_ASSET_NAMES.items()
+            if target in {"linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64"}
+        }
+        manifest["releases"]["0.1.2"]["sha256"] = {
+            target: "8" * 64 for target in manifest["releases"]["0.1.2"]["assets"]
+        }
+        with self.assertRaisesRegex(changelog.ChangelogError, "assets must match top-level"):
+            changelog.validate_latest_manifest(manifest)
+
+    def test_stable_manifest_preserves_archive_origins_and_legacy_upstream_entries(self) -> None:
+        def upstream_assets(version: str) -> dict[str, str]:
+            return {
+                target: (
+                    f"https://github.com/herdrdev/herdr/releases/download/v{version}/"
+                    f"{name}"
+                )
+                for target, name in changelog.UPSTREAM_EXPECTED_ASSET_NAMES.items()
+                if target in {"linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64"}
+            }
+
+        legacy_assets = upstream_assets("0.0.8")
+        checksum_assets = upstream_assets("0.0.9")
+        manifest = self.build_manifest(
+            releases={
+                "0.0.8": {
+                    "notes": "Legacy upstream without checksums",
+                    "assets": legacy_assets,
+                },
+                "0.0.9": {
+                    "notes": "Imported upstream release",
+                    "protocol": 20,
+                    "assets": checksum_assets,
+                    "sha256": {
+                        target: "9" * 64 for target in checksum_assets
+                    },
+                },
+            }
+        )
+        self.assertEqual(manifest["releases"]["0.0.9"]["assets"], checksum_assets)
+        self.assertNotIn("sha256", manifest["releases"]["0.0.8"])
+        self.assertEqual(manifest["releases"]["0.0.8"]["assets"], legacy_assets)
+
+    def test_runtime_and_installer_defaults_use_fork_manifests(self) -> None:
+        stable_url = fork_release_profile.STABLE_MANIFEST_URL
+        preview_url = fork_release_profile.PREVIEW_MANIFEST_URL
+        for path in ("src/update.rs", "src/remote/attach.rs"):
+            content = (REPO_ROOT / path).read_text(encoding="utf-8")
+            self.assertIn(stable_url, content, path)
+            self.assertIn(preview_url, content, path)
+            self.assertNotIn("https://herdr.dev/latest.json", content, path)
+            self.assertNotIn("https://herdr.dev/preview.json", content, path)
+        install_ps1 = (REPO_ROOT / "distribution/install.ps1").read_text(encoding="utf-8")
+        self.assertIn(stable_url, install_ps1)
+        self.assertIn(preview_url, install_ps1)
+        self.assertNotIn("https://herdr.dev/latest.json", install_ps1)
+        self.assertNotIn("https://herdr.dev/preview.json", install_ps1)
+        install_cmd = (REPO_ROOT / "distribution/install.cmd").read_text(encoding="utf-8")
+        self.assertIn(
+            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/install.ps1",
+            install_cmd,
+        )
+        install_sh = (REPO_ROOT / "distribution/install.sh").read_text(encoding="utf-8")
+        self.assertIn(stable_url, install_sh)
+        android_rs = (REPO_ROOT / "src/platform/android.rs").read_text(encoding="utf-8")
+        self.assertIn(
+            "self-update is disabled for Android/Termux builds",
+            android_rs,
+        )
+
+
 class ForkWorkflowContractTests(unittest.TestCase):
     def setUp(self) -> None:
         workflows = REPO_ROOT / ".github" / "workflows"
@@ -255,6 +453,19 @@ class ForkWorkflowContractTests(unittest.TestCase):
         self.assertIn(".immutable // false", self.release)
         self.assertNotIn("glob('artifacts/herdr-*/*.sha256')", self.preview)
         self.assertIn("path = pathlib.Path('artifacts') / artifact", self.preview)
+
+    def test_fork_workflows_generate_and_validate_manifests(self) -> None:
+        self.assertIn("Update fork preview manifest", self.preview)
+        self.assertIn("Commit fork preview manifest", self.preview)
+        self.assertIn("preview.py manifest", self.preview)
+        self.assertIn("preview.py validate-manifest", self.preview)
+        preview_fork_steps = self.preview[self.preview.index("Update fork preview manifest"):]
+        self.assertIn("if: github.repository == 'MBanucu/herdr'", preview_fork_steps[:400])
+        self.assertIn("update-fork-latest-json:", self.release)
+        self.assertIn("changelog.py sync-latest-json", self.release)
+        self.assertIn("changelog.py validate-latest-json", self.release)
+        fork_job = self.release[self.release.index("update-fork-latest-json:"):]
+        self.assertIn("if: github.repository == 'MBanucu/herdr'", fork_job[:300])
 
 
 if __name__ == "__main__":

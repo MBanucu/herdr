@@ -74,10 +74,27 @@ describe("official publishing workflow boundaries", () => {
     expect(previewRuns).not.toContain("herdr-macos");
   });
 
+  test("fork workflows generate and validate their own manifests", () => {
+    const previewNames = preview.jobs.publish.steps.map((step: any) => step.name);
+    expect(previewNames).toContain("Update fork preview manifest");
+    expect(previewNames).toContain("Commit fork preview manifest");
+    const previewManifestStep = preview.jobs.publish.steps.find(
+      (step: any) => step.name === "Update fork preview manifest",
+    );
+    expect(previewManifestStep.if).toBe("github.repository == 'MBanucu/herdr'");
+    expect(previewManifestStep.run).toContain("preview.py manifest");
+    expect(previewManifestStep.run).toContain("preview.py validate-manifest");
+    const releaseForkJob = release.jobs["update-fork-latest-json"];
+    expect(releaseForkJob.if).toContain("github.repository == 'MBanucu/herdr'");
+    const releaseForkRuns = releaseForkJob.steps.map((step: any) => step.run ?? "").join("\n");
+    expect(releaseForkRuns).toContain("changelog.py sync-latest-json");
+    expect(releaseForkRuns).toContain("changelog.py validate-latest-json");
+  });
+
   test("each publishing job rechecks both actors before using credentials", () => {
     for (const [workflow, names] of [
       [preview, ["preflight", "publish"]],
-      [release, ["validate-release-source", "release", "update-nix-package", "close-released-issues", "update-latest-json"]],
+      [release, ["validate-release-source", "release", "update-nix-package", "close-released-issues", "update-latest-json", "update-fork-latest-json"]],
     ] as const) {
       for (const name of names) {
         const job = workflow.jobs[name];

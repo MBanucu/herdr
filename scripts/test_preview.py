@@ -21,13 +21,16 @@ class PreviewNotesTests(unittest.TestCase):
     def test_build_manifest_archives_assets_with_selected_source_generation(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "preview.json"
-            notes = "Preview notes\n"
+            commit = "abcdef1234567890abcdef1234567890abcdef12"
+            notes = preview.build_notes(
+                "previous-sha", commit, "2026-06-02-abcdef123456", preview.DEFAULT_REPO
+            )
             content = preview.build_manifest(
                 output=output,
                 repo=preview.DEFAULT_REPO,
                 tag="preview-2026-06-02-abcdef123456",
                 build_id="2026-06-02-abcdef123456",
-                commit="abcdef1234567890",
+                commit=commit,
                 built_at="2026-06-02T03:00:00Z",
                 base_version="0.6.6",
                 protocol=12,
@@ -92,6 +95,97 @@ class PreviewNotesTests(unittest.TestCase):
                     },
                     retain=1,
                 )
+
+    def test_preview_manifest_rejects_policy_violations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "preview.json"
+            commit = "abcdef1234567890abcdef1234567890abcdef12"
+            notes = preview.build_notes(
+                "previous-sha", commit, "2026-06-02-abcdef123456", preview.DEFAULT_REPO
+            )
+            base = json.loads(preview.build_manifest(
+                output=output,
+                repo=preview.DEFAULT_REPO,
+                tag="preview-2026-06-02-abcdef123456",
+                build_id="2026-06-02-abcdef123456",
+                commit=commit,
+                built_at="2026-06-02T03:00:00Z",
+                base_version="0.6.6",
+                protocol=12,
+                notes=notes,
+                shas={
+                    "linux-x86_64": "a" * 64,
+                    "linux-aarch64": "b" * 64,
+                    "windows-x86_64": "c" * 64,
+                    "termux-aarch64": "d" * 64,
+                },
+                retain=30,
+                endpoint_generation=1,
+            ))
+
+            def rejects(mutated: dict, message: str) -> None:
+                with self.assertRaisesRegex(ValueError, message):
+                    preview.validate_preview_manifest(mutated)
+
+            mutated = json.loads(json.dumps(base))
+            mutated["assets"]["linux-x86_64"]["url"] = (
+                "https://github.com/herdrdev/herdr/releases/download/"
+                "preview-2026-06-02-abcdef123456/herdr-linux-x86_64"
+            )
+            rejects(mutated, "URL must be the fork preview URL")
+
+            mutated = json.loads(json.dumps(base))
+            mutated["assets"]["linux-x86_64"]["url"] = (
+                "https://github.com/MBanucu/herdr/releases/download/v0.6.6/herdr-linux-x86_64"
+            )
+            rejects(mutated, "URL must be the fork preview URL")
+
+            mutated = json.loads(json.dumps(base))
+            mutated["assets"]["linux-x86_64"]["sha256"] = "A" * 64
+            rejects(mutated, "lowercase 64-character SHA-256")
+
+            mutated = json.loads(json.dumps(base))
+            mutated["assets"].pop("termux-aarch64")
+            rejects(mutated, "missing preview asset termux-aarch64")
+
+            mutated = json.loads(json.dumps(base))
+            mutated["assets"]["macos-aarch64"] = dict(mutated["assets"]["linux-x86_64"])
+            rejects(mutated, "unexpected preview asset target macos-aarch64")
+
+            mutated = json.loads(json.dumps(base))
+            mutated["notes"] = mutated["notes"].replace(
+                "2026-06-02-abcdef123456", "other"
+            )
+            rejects(mutated, "build identifier must match")
+
+            mutated = json.loads(json.dumps(base))
+            mutated["builds"]["2026-06-02-abcdef123456"]["assets"]["windows-x86_64"]["sha256"] = "e" * 64
+            rejects(mutated, "must match top-level assets")
+
+            mutated = json.loads(json.dumps(base))
+            archived_id = "2026-06-01-abcdef123456"
+            archived = json.loads(json.dumps(mutated["builds"]["2026-06-02-abcdef123456"]))
+            archived["built_at"] = "2026-06-01T03:00:00Z"
+            archived["tag"] = f"preview-{archived_id}"
+            for target, expected_name in preview.EXPECTED_ASSET_NAMES.items():
+                archived["assets"][target]["url"] = (
+                    f"https://github.com/MBanucu/herdr/releases/download/"
+                    f"preview-{archived_id}/{expected_name}"
+                )
+            mutated["builds"][archived_id] = archived
+            preview.validate_preview_manifest(mutated)
+            mutated["builds"][archived_id]["assets"]["termux-aarch64"]["url"] = (
+                "https://github.com/MBanucu/herdr/releases/download/"
+                "preview-2026-06-02-abcdef123456/herdr-termux-aarch64"
+            )
+            rejects(mutated, "URL must be the fork preview URL")
+
+    def test_checked_in_preview_manifest_is_valid(self):
+        data = json.loads(Path("distribution/preview.json").read_text(encoding="utf-8"))
+        preview.validate_preview_manifest(data)
+        self.assertEqual(set(data["assets"]), set(preview.ASSET_TARGETS))
+        self.assertNotIn("macos-x86_64", data["assets"])
+        self.assertNotIn("herdrdev/herdr", json.dumps(data))
 
     def test_fork_preview_profile_requires_termux_and_omits_macos(self):
         urls = preview.default_asset_urls(preview.DEFAULT_REPO, "preview-test")

@@ -71,8 +71,10 @@ jobs:
             exit 1
           fi
           current_preview="$(python3 scripts/preview.py current-commit --manifest distribution/preview.json || true)"
-          if [ "$current_preview" = "$commit" ] && node scripts/docs/preview.mjs check; then
-            echo "Preview and documentation already point at $commit; skipping."
+          if [ "$current_preview" = "$commit" ] && {
+            [ "$GITHUB_REPOSITORY" != "herdrdev/herdr" ] || node scripts/docs/preview.mjs check
+          }; then
+            echo "Preview manifest (and upstream documentation, when applicable) already points at $commit; skipping."
             echo "should_publish=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -456,6 +458,52 @@ jobs:
             echo "error: immutable preview $PREVIEW_TAG assets do not match the fork four-asset profile" >&2
             exit 1
           fi
+
+      - name: Update fork preview manifest
+        if: github.repository == 'MBanucu/herdr'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/preview.py manifest \
+            --output distribution/preview.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag '${{ needs.preflight.outputs.tag }}' \
+            --build-id '${{ needs.preflight.outputs.build_id }}' \
+            --commit '${{ needs.preflight.outputs.commit }}' \
+            --built-at '${{ needs.preflight.outputs.built_at }}' \
+            --base-version '${{ needs.preflight.outputs.base_version }}' \
+            --protocol '${{ needs.preflight.outputs.protocol }}' \
+            --endpoint-generation '${{ needs.preflight.outputs.endpoint_generation }}' \
+            --notes PREVIEW_NOTES.md \
+            --sha-file preview-sha256.json \
+            --retain 30
+          python3 scripts/preview.py validate-manifest --manifest distribution/preview.json --repo "$GITHUB_REPOSITORY"
+
+      - name: Commit fork preview manifest
+        if: github.repository == 'MBanucu/herdr'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add distribution/preview.json
+          git diff --cached --quiet || git commit -m "docs: publish fork preview manifest"
+          remote="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          for attempt in 1 2 3; do
+            git pull --rebase "$remote" master
+            python3 scripts/preview.py validate-manifest --manifest distribution/preview.json --repo "$GITHUB_REPOSITORY"
+            if git push "$remote" HEAD:master; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "master changed during fork preview manifest publishing; retrying ($attempt/3)"
+              sleep $((attempt * 2))
+            fi
+          done
+          echo "failed to publish fork preview manifest after 3 attempts" >&2
+          exit 1
 
       - name: Update preview documentation and manifest
         if: github.repository == 'herdrdev/herdr'
