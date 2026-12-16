@@ -28,19 +28,15 @@ from scripts.changelog import (
 
 def release_assets(version: str) -> dict[str, str]:
     normalized = version.removeprefix("v")
-    return {
-        **default_release_assets(normalized),
-        "windows-x86_64": f"https://github.com/herdrdev/herdr/releases/download/v{normalized}/herdr-windows-x86_64.zip",
-    }
+    return default_release_assets(normalized)
 
 
 def release_sha256() -> dict[str, str]:
     return {
         "linux-x86_64": "a" * 64,
         "linux-aarch64": "b" * 64,
-        "macos-x86_64": "c" * 64,
-        "macos-aarch64": "d" * 64,
         "windows-x86_64": "e" * 64,
+        "termux-aarch64": "f" * 64,
     }
 
 
@@ -58,9 +54,8 @@ def release_assets_with_digests() -> list[dict[str, str]]:
         for target, digest in (
             ("linux-x86_64", "a"),
             ("linux-aarch64", "b"),
-            ("macos-x86_64", "c"),
-            ("macos-aarch64", "d"),
             ("windows-x86_64", "e"),
+            ("termux-aarch64", "f"),
         )
     ]
 
@@ -127,11 +122,10 @@ class ChangelogScriptTests(unittest.TestCase):
         self.assertEqual(
             manifest["assets"],
             {
-                "linux-x86_64": "https://github.com/herdrdev/herdr/releases/download/v0.1.1/herdr-linux-x86_64",
-                "linux-aarch64": "https://github.com/herdrdev/herdr/releases/download/v0.1.1/herdr-linux-aarch64",
-                "macos-x86_64": "https://github.com/herdrdev/herdr/releases/download/v0.1.1/herdr-macos-x86_64",
-                "macos-aarch64": "https://github.com/herdrdev/herdr/releases/download/v0.1.1/herdr-macos-aarch64",
-                "windows-x86_64": "https://github.com/herdrdev/herdr/releases/download/v0.1.1/herdr-windows-x86_64.zip",
+                "linux-x86_64": "https://github.com/MBanucu/herdr/releases/download/v0.1.1/herdr-linux-x86_64",
+                "linux-aarch64": "https://github.com/MBanucu/herdr/releases/download/v0.1.1/herdr-linux-aarch64",
+                "windows-x86_64": "https://github.com/MBanucu/herdr/releases/download/v0.1.1/herdr-windows-x86_64.zip",
+                "termux-aarch64": "https://github.com/MBanucu/herdr/releases/download/v0.1.1/herdr-termux-aarch64",
             },
         )
         self.assertEqual(manifest["releases"]["0.1.1"]["assets"], manifest["assets"])
@@ -361,9 +355,8 @@ class ChangelogScriptTests(unittest.TestCase):
                 "assets": {
                     "linux-x86_64": "https://example.com/linux-x86_64",
                     "linux-aarch64": "https://example.com/linux-aarch64",
-                    "macos-x86_64": "https://example.com/macos-x86_64",
-                    "macos-aarch64": "https://example.com/macos-aarch64",
                     "windows-x86_64": "https://example.com/windows-x86_64.zip",
+                    "termux-aarch64": "https://example.com/termux-aarch64",
                 },
                 "sha256": release_sha256(),
             },
@@ -390,27 +383,25 @@ class ChangelogScriptTests(unittest.TestCase):
         self.assertEqual(manifest["protocol"], 42)
         self.assertEqual(manifest["endpoint_generation"], 7)
 
-    def test_manifest_from_release_payload_includes_optional_termux_asset(self) -> None:
+    def test_manifest_from_release_payload_requires_termux_and_rejects_macos(self) -> None:
         assets = release_assets_with_digests()
-        assets.append({
-            "name": "herdr-termux-aarch64",
-            "url": "https://example.com/termux-aarch64",
-            "digest": "sha256:" + "f" * 64,
-        })
+        payload = {
+            "tagName": "v0.1.1",
+            "isDraft": False,
+            "isPrerelease": False,
+            "body": "### Fixed\n- One\n",
+        }
+        payload["assets"] = [asset for asset in assets if asset["name"] != "herdr-termux-aarch64"]
+        with self.assertRaisesRegex(ChangelogError, "missing asset herdr-termux-aarch64"):
+            manifest_from_release_payload(payload, "0.1.1")
 
-        manifest = manifest_from_release_payload(
-            {
-                "tagName": "v0.1.1",
-                "isDraft": False,
-                "isPrerelease": False,
-                "body": "### Fixed\n- One\n",
-                "assets": assets,
-            },
-            "0.1.1",
-        )
-
-        self.assertEqual(manifest["assets"]["termux-aarch64"], "https://example.com/termux-aarch64")
-        self.assertEqual(manifest["sha256"]["termux-aarch64"], "f" * 64)
+        payload["assets"] = assets + [{
+            "name": "herdr-macos-aarch64",
+            "url": "https://example.com/macos-aarch64",
+            "digest": "sha256:" + "c" * 64,
+        }]
+        with self.assertRaisesRegex(ChangelogError, "unexpected asset herdr-macos-aarch64"):
+            manifest_from_release_payload(payload, "0.1.1")
 
     def test_manifest_from_release_payload_rejects_missing_digest(self) -> None:
         assets = release_assets_with_digests()
@@ -429,18 +420,14 @@ class ChangelogScriptTests(unittest.TestCase):
             )
 
     def test_manifest_from_release_payload_rejects_missing_asset(self) -> None:
-        with self.assertRaisesRegex(ChangelogError, "missing asset herdr-macos-aarch64"):
+        with self.assertRaisesRegex(ChangelogError, "missing asset herdr-termux-aarch64"):
             manifest_from_release_payload(
                 {
                     "tagName": "v0.1.1",
                     "isDraft": False,
                     "isPrerelease": False,
                     "body": "### Fixed\n- One\n",
-                    "assets": [
-                        {"name": "herdr-linux-x86_64", "url": "https://example.com/linux-x86_64"},
-                        {"name": "herdr-linux-aarch64", "url": "https://example.com/linux-aarch64"},
-                        {"name": "herdr-macos-x86_64", "url": "https://example.com/macos-x86_64"},
-                    ],
+                    "assets": release_assets_with_digests()[:-1],
                 },
                 "0.1.1",
             )
@@ -456,7 +443,7 @@ class ChangelogScriptTests(unittest.TestCase):
         ensure_manifest_is_outdated({"version": "0.1.0"}, "0.1.1")
 
     def test_canonicalize_manifest_requires_all_asset_targets(self) -> None:
-        with self.assertRaisesRegex(ChangelogError, "missing asset URL for macos-aarch64"):
+        with self.assertRaisesRegex(ChangelogError, "missing asset URL for termux-aarch64"):
             canonicalize_manifest(
                 {
                     "version": "0.1.1",
@@ -465,7 +452,7 @@ class ChangelogScriptTests(unittest.TestCase):
                     "assets": {
                         "linux-x86_64": "https://example.com/linux-x86_64",
                         "linux-aarch64": "https://example.com/linux-aarch64",
-                        "macos-x86_64": "https://example.com/macos-x86_64",
+                        "windows-x86_64": "https://example.com/windows-x86_64.zip",
                     },
                 },
                 "test manifest",
@@ -480,9 +467,8 @@ class ChangelogScriptTests(unittest.TestCase):
             "assets": {
                 "linux-x86_64": " https://example.com/linux-x86_64 ",
                 "linux-aarch64": "https://example.com/linux-aarch64",
-                "macos-x86_64": "https://example.com/macos-x86_64",
-                "macos-aarch64": "https://example.com/macos-aarch64",
                 "windows-x86_64": "https://example.com/windows-x86_64.zip",
+                "termux-aarch64": "https://example.com/termux-aarch64",
             },
             "sha256": release_sha256(),
         }
@@ -494,9 +480,8 @@ class ChangelogScriptTests(unittest.TestCase):
             "assets": {
                 "linux-x86_64": "https://example.com/linux-x86_64",
                 "linux-aarch64": "https://example.com/linux-aarch64",
-                "macos-x86_64": "https://example.com/macos-x86_64",
-                "macos-aarch64": "https://example.com/macos-aarch64",
                 "windows-x86_64": "https://example.com/windows-x86_64.zip",
+                "termux-aarch64": "https://example.com/termux-aarch64",
             },
             "sha256": release_sha256(),
         }
@@ -554,9 +539,8 @@ class ChangelogScriptTests(unittest.TestCase):
                     "assets": {
                         "linux-x86_64": "https://example.com/linux-x86_64",
                         "linux-aarch64": "https://example.com/linux-aarch64",
-                        "macos-x86_64": "https://example.com/macos-x86_64",
-                        "macos-aarch64": "https://example.com/macos-aarch64",
                         "windows-x86_64": "https://example.com/windows-x86_64.zip",
+                        "termux-aarch64": "https://example.com/termux-aarch64",
                     },
                     "sha256": release_sha256(),
                 },
@@ -567,9 +551,8 @@ class ChangelogScriptTests(unittest.TestCase):
                     "assets": {
                         "linux-x86_64": "https://example.com/linux-x86_64",
                         "linux-aarch64": "https://example.com/linux-aarch64",
-                        "macos-x86_64": "https://example.com/macos-x86_64",
-                        "macos-aarch64": "https://example.com/macos-aarch64",
                         "windows-x86_64": "https://example.com/windows-x86_64.zip",
+                        "termux-aarch64": "https://example.com/termux-aarch64",
                     },
                     "sha256": release_sha256(),
                 },

@@ -1,5 +1,11 @@
 name: Preview
 
+# Fork-owned publication workflow for MBanucu/herdr. Fork deltas are limited to
+# repository guards, the four-target asset profile (no macOS, Termux included),
+# Termux build/staging, and post-publish release verification. Fork release
+# identity lives in scripts/fork_release_profile.py; see
+# docs/decisions/fork-release-update-contract.md.
+
 on:
   push:
     tags:
@@ -340,7 +346,13 @@ jobs:
           python3 - <<'PY'
           import json, pathlib
           result = {}
-          for path in pathlib.Path('artifacts').glob('herdr-*/*.sha256'):
+          for artifact in (
+              'herdr-linux-x86_64',
+              'herdr-linux-aarch64',
+              'herdr-windows-x86_64.zip',
+              'herdr-termux-aarch64',
+          ):
+              path = pathlib.Path('artifacts') / artifact / f'{artifact}.sha256'
               digest, name = path.read_text().split()[:2]
               target = name.removeprefix('herdr-').removesuffix('.exe').removesuffix('.zip')
               result[target] = digest
@@ -380,8 +392,8 @@ jobs:
             "herdr-windows-x86_64.zip": .["windows-x86_64"]
           }' preview-sha256.json)"
           actual_assets="$(jq -S '[
-            .assets[] | select(.digest | type == "string") |
-            {key: .name, value: (.digest | sub("^sha256:"; ""))}
+            .assets[] |
+            {key: .name, value: ((.digest // "") | sub("^sha256:"; ""))}
           ] | from_entries' <<<"$release")"
           if [ "$actual_assets" != "$expected_assets" ]; then
             echo "error: immutable release $PREVIEW_TAG does not match the artifacts from this run" >&2
@@ -415,6 +427,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PREVIEW_TAG: ${{ needs.preflight.outputs.tag }}
         run: gh release edit "$PREVIEW_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+
+      - name: Verify immutable preview release contract
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          release="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${PREVIEW_TAG}")"
+          if [ "$(jq -r '.immutable // false' <<<"$release")" != "true" ] \
+            || [ "$(jq -r '.draft' <<<"$release")" != "false" ] \
+            || [ "$(jq -r '.prerelease' <<<"$release")" != "true" ]; then
+            echo "error: $PREVIEW_TAG must be an immutable published prerelease" >&2
+            exit 1
+          fi
+          expected_assets="$(jq -S '{
+            "herdr-linux-x86_64": .["linux-x86_64"],
+            "herdr-linux-aarch64": .["linux-aarch64"],
+            "herdr-termux-aarch64": .["termux-aarch64"],
+            "herdr-windows-x86_64.zip": .["windows-x86_64"]
+          }' preview-sha256.json)"
+          actual_assets="$(jq -S '[
+            .assets[] |
+            {key: .name, value: ((.digest // "") | sub("^sha256:"; ""))}
+          ] | from_entries' <<<"$release")"
+          if [ "$actual_assets" != "$expected_assets" ]; then
+            echo "error: immutable preview $PREVIEW_TAG assets do not match the fork four-asset profile" >&2
+            exit 1
+          fi
 
       - name: Update preview documentation and manifest
         if: github.repository == 'herdrdev/herdr'

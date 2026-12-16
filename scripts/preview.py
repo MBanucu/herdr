@@ -8,17 +8,14 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-ASSET_TARGETS = (
-    "linux-x86_64",
-    "linux-aarch64",
-    "macos-x86_64",
-    "macos-aarch64",
-    "windows-x86_64",
-)
-EXPECTED_ASSET_NAMES = {
-    **{target: f"herdr-{target}" for target in ASSET_TARGETS},
-    "windows-x86_64": "herdr-windows-x86_64.zip",
-}
+try:
+    from scripts.fork_release_profile import FORK_RELEASE_PROFILE
+except ModuleNotFoundError:  # executed directly from scripts/
+    from fork_release_profile import FORK_RELEASE_PROFILE
+
+DEFAULT_REPO = FORK_RELEASE_PROFILE.repository
+ASSET_TARGETS = FORK_RELEASE_PROFILE.asset_targets
+EXPECTED_ASSET_NAMES = FORK_RELEASE_PROFILE.asset_names()
 ENDPOINT_PROTOCOL_SOURCE_PATH = Path("src/protocol/endpoint.rs")
 
 
@@ -107,16 +104,17 @@ def read_sha_file(path: Path | None) -> dict[str, str]:
 
 
 def asset_objects(urls: dict[str, str], shas: dict[str, str]) -> dict[str, dict[str, str]]:
+    unexpected = sorted(set(shas) - set(ASSET_TARGETS))
+    if unexpected:
+        raise ValueError(f"unexpected preview asset target: {unexpected[0]}")
     assets: dict[str, dict[str, str]] = {}
     for target in ASSET_TARGETS:
         url = urls[target]
-        entry = {"url": url}
         sha = shas.get(target)
-        if sha:
-            entry["sha256"] = sha
-        if target.startswith("windows-"):
-            if not sha or not re.fullmatch(r"[0-9a-fA-F]{64}", sha):
-                raise ValueError(f"{target} requires a SHA-256 digest")
+        if not sha or not re.fullmatch(r"[0-9a-f]{64}", sha):
+            raise ValueError(f"{target} requires a lowercase 64-character SHA-256 digest")
+        entry = {"url": url, "sha256": sha}
+        if target == "windows-x86_64":
             entry["format"] = "zip"
         assets[target] = entry
     return assets
@@ -225,13 +223,13 @@ def main() -> int:
     notes.add_argument("--previous")
     notes.add_argument("--commit", required=True)
     notes.add_argument("--build-id", required=True)
-    notes.add_argument("--repo", default="herdrdev/herdr")
+    notes.add_argument("--repo", default=DEFAULT_REPO)
     notes.add_argument("--output", required=True)
     notes.set_defaults(func=cmd_notes)
 
     manifest = sub.add_parser("manifest")
     manifest.add_argument("--output", default="distribution/preview.json")
-    manifest.add_argument("--repo", default="herdrdev/herdr")
+    manifest.add_argument("--repo", default=DEFAULT_REPO)
     manifest.add_argument("--tag", required=True)
     manifest.add_argument("--build-id", required=True)
     manifest.add_argument("--commit", required=True)

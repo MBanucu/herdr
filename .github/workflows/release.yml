@@ -1,5 +1,11 @@
 name: Release
 
+# Fork-owned publication workflow for MBanucu/herdr. Fork deltas are limited to
+# repository guards, the four-target asset profile (no macOS, Termux included),
+# Termux build/staging, and post-publish release verification. Fork release
+# identity lives in scripts/fork_release_profile.py; see
+# docs/decisions/fork-release-update-contract.md.
+
 on:
   push:
     tags:
@@ -255,10 +261,29 @@ jobs:
             herdr-linux-x86_64/herdr-linux-x86_64
             herdr-linux-aarch64/herdr-linux-aarch64
             herdr-windows-x86_64.zip/herdr-windows-x86_64.zip
-            herdr-aarch64-linux-android/herdr
-            herdr-aarch64-linux-android/herdr.sha256
             herdr-termux-aarch64
           body_path: RELEASE_NOTES.md
+
+      - name: Verify immutable stable release contract
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          release="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}")"
+          if [ "$(jq -r '.immutable // false' <<<"$release")" != "true" ] \
+            || [ "$(jq -r '.draft' <<<"$release")" != "false" ] \
+            || [ "$(jq -r '.prerelease' <<<"$release")" != "false" ]; then
+            echo "error: $RELEASE_TAG must be an immutable stable release" >&2
+            exit 1
+          fi
+          expected_assets='["herdr-linux-aarch64","herdr-linux-x86_64","herdr-termux-aarch64","herdr-windows-x86_64.zip"]'
+          actual_assets="$(jq -c '[.assets[].name] | sort' <<<"$release")"
+          if [ "$actual_assets" != "$expected_assets" ]; then
+            echo "error: $RELEASE_TAG assets do not match the fork four-asset profile: $actual_assets" >&2
+            exit 1
+          fi
 
   update-nix-package:
     needs: release

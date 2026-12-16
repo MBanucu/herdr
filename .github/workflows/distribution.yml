@@ -12,10 +12,12 @@ on:
       - "scripts/config_reference_check.py"
       - "scripts/docs/**"
       - "scripts/docs_translation_parity.py"
+      - "scripts/fork_release_profile.py"
       - "scripts/preview.py"
       - "scripts/test_agent_detection_manifest_check.py"
       - "scripts/test_config_reference_check.py"
       - "scripts/test_docs_translation_parity.py"
+      - "scripts/test_fork_release.py"
       - "scripts/test_preview.py"
       - "src/detect/manifest_update.rs"
       - "src/detect/manifests/**"
@@ -31,10 +33,12 @@ on:
       - "scripts/config_reference_check.py"
       - "scripts/docs/**"
       - "scripts/docs_translation_parity.py"
+      - "scripts/fork_release_profile.py"
       - "scripts/preview.py"
       - "scripts/test_agent_detection_manifest_check.py"
       - "scripts/test_config_reference_check.py"
       - "scripts/test_docs_translation_parity.py"
+      - "scripts/test_fork_release.py"
       - "scripts/test_preview.py"
       - "src/detect/manifest_update.rs"
       - "src/detect/manifests/**"
@@ -79,4 +83,5 @@ jobs:
             scripts.test_agent_detection_manifest_check \
             scripts.test_config_reference_check \
             scripts.test_docs_translation_parity \
+            scripts.test_fork_release \
             scripts.test_preview

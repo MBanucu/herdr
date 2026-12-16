@@ -7,6 +7,11 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+try:
+    from scripts.fork_release_profile import FORK_RELEASE_PROFILE
+except ModuleNotFoundError:  # executed directly from scripts/
+    from fork_release_profile import FORK_RELEASE_PROFILE
+
 
 RELEASE_FILES = {
     "CHANGELOG.md",
@@ -16,12 +21,8 @@ RELEASE_FILES = {
     "docs/next/product-announcement.json",
     "skills/herdr/SKILL.md",
 }
-ASSETS = {
-    "herdr-linux-x86_64",
-    "herdr-linux-aarch64",
-    "herdr-termux-aarch64",
-    "herdr-windows-x86_64.zip",
-}
+DEFAULT_REPO = FORK_RELEASE_PROFILE.repository
+ASSETS = set(FORK_RELEASE_PROFILE.assets)
 
 
 def git(*args: str) -> str:
@@ -56,9 +57,13 @@ def published_preview(tag: str, repo: str) -> str:
         or payload.get("draft") is not False
         or payload.get("prerelease") is not True
         or payload.get("immutable") is not True
-        or not ASSETS.issubset({asset["name"] for asset in payload.get("assets", [])})
+        or {
+            asset.get("name")
+            for asset in payload.get("assets", [])
+            if isinstance(asset, dict)
+        } != ASSETS
     ):
-        raise ValueError(f"{tag} must be an immutable published preview with all required assets")
+        raise ValueError(f"{tag} must be an immutable published preview with the exact required assets")
     # Resolve the remote tag too: a local tag must not substitute different source.
     remote = git("ls-remote", f"https://github.com/{repo}.git", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
     refs = dict(line.split()[::-1] for line in remote.splitlines())
@@ -173,16 +178,16 @@ def main() -> None:
     prepare = commands.add_parser("check-source")
     prepare.add_argument("--preview", required=True)
     prepare.add_argument("--commit", default="HEAD")
-    prepare.add_argument("--repo", default="herdrdev/herdr")
+    prepare.add_argument("--repo", default=DEFAULT_REPO)
     check = commands.add_parser("check")
     check.add_argument("--preview", required=True)
     check.add_argument("--version", required=True)
     check.add_argument("--previous", required=True)
     check.add_argument("--commit", default="HEAD")
-    check.add_argument("--repo", default="herdrdev/herdr")
+    check.add_argument("--repo", default=DEFAULT_REPO)
     tag = commands.add_parser("check-tag")
     tag.add_argument("--tag", required=True)
-    tag.add_argument("--repo", default="herdrdev/herdr")
+    tag.add_argument("--repo", default=DEFAULT_REPO)
     tag.add_argument("--github-output", type=Path)
     preview = commands.add_parser("preview-source")
     preview.add_argument("--commit", default="HEAD")

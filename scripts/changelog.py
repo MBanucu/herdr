@@ -11,28 +11,24 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-DEFAULT_LIVE_MANIFEST_URL = "https://herdr.dev/latest.json"
+try:
+    from scripts.fork_release_profile import FORK_RELEASE_PROFILE
+except ModuleNotFoundError:  # executed directly from scripts/
+    from fork_release_profile import FORK_RELEASE_PROFILE
+
+DEFAULT_LIVE_MANIFEST_URL = FORK_RELEASE_PROFILE.stable_manifest_url
 
 SECTION_RE = re.compile(r"^##\s+(?:\[(?P<bracketed>[^\]]+)\]|(?P<plain>.+?))\s*$", re.MULTILINE)
 VERSION_WITH_DATE_RE = re.compile(r"^(?P<version>.+?)\s+-\s+\d{4}-\d{2}-\d{2}$")
-DEFAULT_RELEASE_REPO = "herdrdev/herdr"
-DEFAULT_LATEST_JSON_PATH = Path("distribution/latest.json")
+DEFAULT_RELEASE_REPO = FORK_RELEASE_PROFILE.repository
+DEFAULT_LATEST_JSON_PATH = Path(FORK_RELEASE_PROFILE.stable_manifest_path)
 DEFAULT_PRODUCT_ANNOUNCEMENT_PATH = Path("docs/next/product-announcement.json")
 PROTOCOL_SOURCE_PATH = Path("src/protocol/wire.rs")
 ENDPOINT_PROTOCOL_SOURCE_PATH = Path("src/protocol/endpoint.rs")
-CORE_ASSET_TARGETS = (
-    "linux-x86_64",
-    "linux-aarch64",
-    "macos-x86_64",
-    "macos-aarch64",
-)
-REQUIRED_ASSET_TARGETS = (*CORE_ASSET_TARGETS, "windows-x86_64")
-ASSET_TARGETS = (*REQUIRED_ASSET_TARGETS, "termux-aarch64")
-EXPECTED_ASSET_NAMES = {
-    **{target: f"herdr-{target}" for target in CORE_ASSET_TARGETS},
-    "windows-x86_64": "herdr-windows-x86_64.zip",
-    "termux-aarch64": "herdr-termux-aarch64",
-}
+CORE_ASSET_TARGETS = FORK_RELEASE_PROFILE.asset_targets
+REQUIRED_ASSET_TARGETS = FORK_RELEASE_PROFILE.asset_targets
+ASSET_TARGETS = FORK_RELEASE_PROFILE.asset_targets
+EXPECTED_ASSET_NAMES = FORK_RELEASE_PROFILE.asset_names()
 
 
 @dataclass(frozen=True)
@@ -211,6 +207,14 @@ def normalize_assets(
     return normalized_assets
 
 
+def reject_unsupported_asset_targets(value: Any, label: str) -> None:
+    if not isinstance(value, dict):
+        return
+    unsupported = sorted(set(value) - set(ASSET_TARGETS))
+    if unsupported:
+        raise ChangelogError(f"{label} has unsupported asset target {unsupported[0]}")
+
+
 def normalize_sha256(
     value: Any,
     label: str,
@@ -229,10 +233,10 @@ def normalize_sha256(
             continue
         checksum = value.get(target)
         if not isinstance(checksum, str) or re.fullmatch(
-            r"[0-9a-fA-F]{64}", checksum.strip()
+            r"[0-9a-f]{64}", checksum.strip()
         ) is None:
             raise ChangelogError(f"{label} has invalid SHA-256 for {target}")
-        checksums[target] = checksum.strip().lower()
+        checksums[target] = checksum.strip()
     return checksums
 
 
@@ -329,6 +333,8 @@ def build_latest_json(
     if protocol is None:
         protocol = read_protocol_version()
 
+    reject_unsupported_asset_targets(assets, "assets")
+    reject_unsupported_asset_targets(sha256, "sha256")
     ordered_assets = normalize_assets(assets, "assets")
     ordered_sha256 = normalize_sha256(sha256, "sha256")
     normalized_announcement = normalize_announcement(announcement, "root")
@@ -366,7 +372,7 @@ def build_latest_json(
 
 
 def default_release_assets(version: str, repo: str = DEFAULT_RELEASE_REPO) -> dict[str, str]:
-    """Return legacy release URLs for versions published before Windows stable assets."""
+    """Return release URLs for the canonical fork asset profile."""
     normalized_version = normalize_version(version)
     tag = f"v{normalized_version}"
     return {
@@ -405,6 +411,13 @@ def manifest_from_release_payload(
             if isinstance(name, str) and name not in release_assets:
                 release_assets[name] = asset
 
+    expected_names = set(EXPECTED_ASSET_NAMES.values())
+    unexpected_names = sorted(name for name in release_assets if name not in expected_names)
+    if unexpected_names:
+        raise ChangelogError(
+            f"GitHub release v{normalized_version} has unexpected asset {unexpected_names[0]}"
+        )
+
     required_names = [EXPECTED_ASSET_NAMES[target] for target in REQUIRED_ASSET_TARGETS]
     missing_assets = [name for name in required_names if name not in release_assets]
     if missing_assets:
@@ -424,11 +437,11 @@ def manifest_from_release_payload(
         if not url:
             raise ChangelogError(f"GitHub release asset {asset_name} is missing a download URL")
         digest = str(asset.get("digest") or "").strip()
-        digest_match = re.fullmatch(r"sha256:([0-9a-fA-F]{64})", digest)
+        digest_match = re.fullmatch(r"sha256:([0-9a-f]{64})", digest)
         if digest_match is None:
             raise ChangelogError(f"GitHub release asset {asset_name} is missing a SHA-256 digest")
         manifest_assets[target] = url
-        manifest_sha256[target] = digest_match.group(1).lower()
+        manifest_sha256[target] = digest_match.group(1)
 
     return {
         "version": normalized_version,
@@ -460,6 +473,8 @@ def canonicalize_manifest(manifest: dict[str, Any], label: str) -> dict[str, Any
     if not isinstance(assets, dict):
         raise ChangelogError(f"{label} is missing an assets object")
 
+    reject_unsupported_asset_targets(assets, f"{label} assets")
+    reject_unsupported_asset_targets(manifest.get("sha256"), f"{label} sha256")
     normalized_assets = normalize_assets(assets, f"{label} assets")
     normalized_sha256 = normalize_sha256(manifest.get("sha256"), f"{label} sha256")
 

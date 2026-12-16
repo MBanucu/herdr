@@ -24,7 +24,7 @@ class PreviewNotesTests(unittest.TestCase):
             notes = "Preview notes\n"
             content = preview.build_manifest(
                 output=output,
-                repo="herdrdev/herdr",
+                repo=preview.DEFAULT_REPO,
                 tag="preview-2026-06-02-abcdef123456",
                 build_id="2026-06-02-abcdef123456",
                 commit="abcdef1234567890",
@@ -33,8 +33,10 @@ class PreviewNotesTests(unittest.TestCase):
                 protocol=12,
                 notes=notes,
                 shas={
-                    "linux-x86_64": "deadbeef",
+                    "linux-x86_64": "b" * 64,
+                    "linux-aarch64": "c" * 64,
                     "windows-x86_64": "a" * 64,
+                    "termux-aarch64": "d" * 64,
                 },
                 retain=30,
                 endpoint_generation=77,
@@ -48,11 +50,16 @@ class PreviewNotesTests(unittest.TestCase):
             )
             self.assertEqual(
                 data["assets"]["linux-x86_64"]["sha256"],
-                "deadbeef",
+                "b" * 64,
             )
+            self.assertEqual(set(data["assets"]), {"linux-x86_64", "linux-aarch64", "windows-x86_64", "termux-aarch64"})
             self.assertEqual(
                 data["assets"]["windows-x86_64"]["url"],
-                "https://github.com/herdrdev/herdr/releases/download/preview-2026-06-02-abcdef123456/herdr-windows-x86_64.zip",
+                "https://github.com/MBanucu/herdr/releases/download/preview-2026-06-02-abcdef123456/herdr-windows-x86_64.zip",
+            )
+            self.assertEqual(
+                data["assets"]["termux-aarch64"]["url"],
+                "https://github.com/MBanucu/herdr/releases/download/preview-2026-06-02-abcdef123456/herdr-termux-aarch64",
             )
             self.assertEqual(
                 data["assets"]["windows-x86_64"]["sha256"],
@@ -70,7 +77,7 @@ class PreviewNotesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "windows-x86_64 requires"):
                 preview.build_manifest(
                     output=Path(tmp) / "preview.json",
-                    repo="herdrdev/herdr",
+                    repo=preview.DEFAULT_REPO,
                     tag="preview-test",
                     build_id="test",
                     commit="abcdef",
@@ -78,9 +85,39 @@ class PreviewNotesTests(unittest.TestCase):
                     base_version="0.6.6",
                     protocol=12,
                     notes="test",
-                    shas={},
+                    shas={
+                        "linux-x86_64": "a" * 64,
+                        "linux-aarch64": "b" * 64,
+                        "termux-aarch64": "c" * 64,
+                    },
                     retain=1,
                 )
+
+    def test_fork_preview_profile_requires_termux_and_omits_macos(self):
+        urls = preview.default_asset_urls(preview.DEFAULT_REPO, "preview-test")
+        self.assertEqual(set(urls), set(preview.ASSET_TARGETS))
+        self.assertNotIn("macos-x86_64", urls)
+        self.assertNotIn("macos-aarch64", urls)
+        with self.assertRaisesRegex(ValueError, "termux-aarch64 requires"):
+            preview.asset_objects(
+                urls,
+                {
+                    "linux-x86_64": "a" * 64,
+                    "linux-aarch64": "b" * 64,
+                    "windows-x86_64": "c" * 64,
+                },
+            )
+        with self.assertRaisesRegex(ValueError, "unexpected preview asset target: macos-aarch64"):
+            preview.asset_objects(
+                urls,
+                {
+                    "linux-x86_64": "a" * 64,
+                    "linux-aarch64": "b" * 64,
+                    "windows-x86_64": "c" * 64,
+                    "termux-aarch64": "d" * 64,
+                    "macos-aarch64": "e" * 64,
+                },
+            )
 
     def test_preview_range_base_advances_to_stable_tag(self):
         with (

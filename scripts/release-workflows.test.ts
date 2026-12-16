@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
@@ -7,6 +7,7 @@ const load = (name: string): any =>
   Bun.YAML.parse(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8"));
 const preview = load("preview");
 const release = load("release");
+const termux = load("termux-aarch64");
 const adminGate = release.jobs["validate-release-source"].steps[0];
 
 describe("official publishing workflow boundaries", () => {
@@ -25,6 +26,52 @@ describe("official publishing workflow boundaries", () => {
       name: "herdr-windows-x86_64.zip",
     });
     expect(preview.jobs.publish.needs).toContain("build");
+  });
+
+  test("fork workflows publish exactly four assets without macOS or a termux tag channel", () => {
+    expect(existsSync(new URL("../.github/workflows/termux-release.yml", import.meta.url))).toBe(false);
+    expect(Object.keys(termux.on).sort()).toEqual(["workflow_call", "workflow_dispatch"]);
+    expect(termux.on.push).toBeUndefined();
+    for (const workflow of [preview, release]) {
+      const matrix = workflow.jobs.build.strategy.matrix.include as any[];
+      expect(matrix.map((entry) => entry.name)).toEqual([
+        "herdr-linux-x86_64",
+        "herdr-linux-aarch64",
+        "herdr-windows-x86_64.zip",
+      ]);
+      expect(matrix.map((entry) => entry.target)).not.toContain("x86_64-apple-darwin");
+      expect(matrix.map((entry) => entry.target)).not.toContain("aarch64-apple-darwin");
+      expect(workflow.jobs.termux.uses).toBe("./.github/workflows/termux-aarch64.yml");
+    }
+    expect(preview.jobs.publish.if).toContain("github.repository == 'MBanucu/herdr'");
+    expect(release.jobs.release.if).toContain("github.repository == 'MBanucu/herdr'");
+
+    const previewFiles = preview.jobs.publish.steps
+      .find((step: any) => step.name === "Create preview draft")
+      .with.files.trim().split("\n").map((line: string) => line.trim());
+    expect(previewFiles).toEqual([
+      "artifacts/herdr-linux-x86_64/herdr-linux-x86_64",
+      "artifacts/herdr-linux-aarch64/herdr-linux-aarch64",
+      "artifacts/herdr-termux-aarch64/herdr-termux-aarch64",
+      "artifacts/herdr-windows-x86_64.zip/herdr-windows-x86_64.zip",
+    ]);
+    const releaseFiles = release.jobs.release.steps
+      .find((step: any) => step.name === "Create release")
+      .with.files.trim().split("\n").map((line: string) => line.trim());
+    expect(releaseFiles).toEqual([
+      "herdr-linux-x86_64/herdr-linux-x86_64",
+      "herdr-linux-aarch64/herdr-linux-aarch64",
+      "herdr-windows-x86_64.zip/herdr-windows-x86_64.zip",
+      "herdr-termux-aarch64",
+    ]);
+  });
+
+  test("fork publishing verifies immutable releases and the four-asset profile", () => {
+    expect(preview.jobs.publish.steps.some((step: any) => step.name === "Verify immutable preview release contract")).toBe(true);
+    expect(release.jobs.release.steps.some((step: any) => step.name === "Verify immutable stable release contract")).toBe(true);
+    const previewRuns = preview.jobs.publish.steps.map((step: any) => step.run ?? "").join("\n");
+    expect(previewRuns).toContain('"herdr-termux-aarch64": .["termux-aarch64"]');
+    expect(previewRuns).not.toContain("herdr-macos");
   });
 
   test("each publishing job rechecks both actors before using credentials", () => {
