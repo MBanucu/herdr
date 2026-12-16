@@ -13,6 +13,14 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = REPO_ROOT / "distribution" / "install.sh"
 REQUIRED_COMMANDS = ("awk", "cat", "chmod", "cp", "mkdir", "mktemp", "mv", "rm")
+STABLE_MANIFEST_URL = (
+    "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/"
+    "distribution/latest.json"
+)
+PREVIEW_MANIFEST_URL = (
+    "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/"
+    "distribution/preview.json"
+)
 
 
 @unittest.skipUnless(os.name == "posix", "Unix installer requires a POSIX host")
@@ -26,6 +34,7 @@ class UnixInstallerTests(unittest.TestCase):
         self.payload = self.root / "payload"
         self.payload.write_bytes(b"fake-herdr-binary\n")
         self.expected_sha256 = hashlib.sha256(self.payload.read_bytes()).hexdigest()
+        self.curl_log = self.root / "curl.log"
 
         for command in REQUIRED_COMMANDS:
             path = shutil.which(command)
@@ -51,6 +60,7 @@ esac
             "curl",
             """#!/bin/sh
 : > "$FAKE_CURL_MARKER"
+printf '%s\\n' "$@" >> "$FAKE_CURL_LOG"
 out=""
 previous=""
 for argument in "$@"; do
@@ -81,7 +91,9 @@ fi
             path = shutil.which("sha256sum")
             if path is None:
                 self.fail("test host is missing sha256sum")
-            (self.bin_dir / "sha256sum").symlink_to(path)
+            link = self.bin_dir / "sha256sum"
+            link.unlink(missing_ok=True)
+            link.symlink_to(path)
             return
 
         if tool == "shasum":
@@ -100,14 +112,29 @@ exec {sha256sum} "$@"
 
         if tool == "openssl":
             path = shutil.which("openssl")
-            if path is None:
-                self.fail("test host is missing openssl")
-            (self.bin_dir / "openssl").symlink_to(path)
+            link = self.bin_dir / "openssl"
+            if path is not None:
+                link.unlink(missing_ok=True)
+                link.symlink_to(path)
+                return
+            sha256sum = shutil.which("sha256sum")
+            if sha256sum is None:
+                self.fail("test host is missing openssl and sha256sum for the openssl fixture")
+            self._write_executable(
+                "openssl",
+                f"""#!/bin/sh
+[ "$1" = "dgst" ] && [ "$2" = "-sha256" ] || exit 2
+hash=$({sha256sum} | awk '{{ print $1 }}') || exit 1
+echo "SHA256(stdin)= $hash"
+""",
+            )
             return
 
         self.fail(f"unknown checksum tool fixture: {tool}")
 
-    def _write_manifest(self, checksum: str | None, include_termux: bool = True) -> Path:
+    def _stable_manifest(
+        self, checksum: str | None, include_termux: bool = True
+    ) -> dict[str, object]:
         manifest: dict[str, object] = {
             "version": "9.9.9",
             "assets": {
@@ -117,38 +144,110 @@ exec {sha256sum} "$@"
         if checksum is not None:
             manifest["sha256"] = {"linux-x86_64": checksum}
         if include_termux:
-            manifest["assets"]["termux-aarch64"] = "https://example.invalid/herdr-termux-aarch64"
+            manifest["assets"]["termux-aarch64"] = (
+                "https://example.invalid/herdr-termux-aarch64"
+            )
             if checksum is not None:
                 manifest["sha256"]["termux-aarch64"] = checksum
-        path = self.root / "latest.json"
+        return manifest
+
+    def _preview_manifest(
+        self, checksum: str | None, include_termux: bool = True
+    ) -> dict[str, object]:
+        assets: dict[str, object] = {
+            "linux-x86_64": {
+                "url": "https://example.invalid/preview/herdr-linux-x86_64",
+            }
+        }
+        if checksum is not None:
+            assets["linux-x86_64"]["sha256"] = checksum
+        if include_termux:
+            assets["termux-aarch64"] = {
+                "url": "https://example.invalid/preview/herdr-termux-aarch64",
+            }
+            if checksum is not None:
+                assets["termux-aarch64"]["sha256"] = checksum
+        build_id = "2026-12-16-69fce95bdd0f"
+        return {
+            "schema_version": 1,
+            "channel": "preview",
+            "base_version": "9.9.9",
+            "build_id": build_id,
+            "commit": "69fce95bdd0f6d86e51f47b29dc719073b44794f",
+            "built_at": "2026-12-16T15:49:39Z",
+            "protocol": 22,
+            "endpoint_generation": 1,
+            "notes": f"Preview build {build_id}\n",
+            "assets": assets,
+            "builds": {
+                build_id: {
+                    "base_version": "9.9.9",
+                    "commit": "69fce95bdd0f6d86e51f47b29dc719073b44794f",
+                    "built_at": "2026-12-16T15:49:39Z",
+                    "protocol": 22,
+                    "endpoint_generation": 1,
+                    "tag": f"preview-{build_id}",
+                    "assets": {
+                        "linux-x86_64": {
+                            "url": "https://example.invalid/builds/herdr-linux-x86_64",
+                            "sha256": checksum or "0" * 64,
+                        }
+                    },
+                }
+            },
+        }
+
+    def _write_manifest_data(
+        self, manifest: dict[str, object], name: str = "manifest.json"
+    ) -> Path:
+        path = self.root / name
         path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         return path
 
+    def _write_manifest(self, checksum: str | None, include_termux: bool = True) -> Path:
+        return self._write_manifest_data(
+            self._stable_manifest(checksum, include_termux=include_termux), "latest.json"
+        )
+
     def _run_installer(
         self,
-        checksum: str | None,
+        checksum: str | None = None,
         tool: str = "sha256sum",
         extra_env: dict[str, str] | None = None,
         include_termux: bool = True,
+        manifest_data: dict[str, object] | None = None,
+        args: list[str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         self._select_checksum_tool(tool)
-        manifest = self._write_manifest(checksum, include_termux=include_termux)
+        manifest = self._write_manifest_data(
+            manifest_data
+            if manifest_data is not None
+            else self._stable_manifest(checksum, include_termux=include_termux)
+        )
+        self.curl_log.unlink(missing_ok=True)
+        (self.root / "curl-called").unlink(missing_ok=True)
         env = {
             **os.environ,
             "PATH": str(self.bin_dir),
             "FAKE_MANIFEST": str(manifest),
             "FAKE_PAYLOAD": str(self.payload),
             "FAKE_CURL_MARKER": str(self.root / "curl-called"),
+            "FAKE_CURL_LOG": str(self.curl_log),
             "HERDR_INSTALL_DIR": str(self.install_dir),
-            **(extra_env or {}),
         }
+        env.pop("HERDR_CHANNEL", None)
+        env.pop("HERDR_MANIFEST_URL", None)
+        env.update(extra_env or {})
         return subprocess.run(
-            ["/bin/sh", str(INSTALLER)],
+            ["/bin/sh", str(INSTALLER), *(args or [])],
             env=env,
             capture_output=True,
             text=True,
             check=False,
         )
+
+    def _curl_log_text(self) -> str:
+        return self.curl_log.read_text(encoding="utf-8")
 
     def test_valid_download_uses_each_supported_checksum_tool(self) -> None:
         for tool in ("sha256sum", "shasum", "openssl"):
@@ -157,10 +256,239 @@ exec {sha256sum} "$@"
                 for name in ("sha256sum", "shasum", "openssl"):
                     (self.bin_dir / name).unlink(missing_ok=True)
 
-                result = self._run_installer(self.expected_sha256.upper(), tool)
+                result = self._run_installer(self.expected_sha256, tool)
 
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
+
+    def test_default_channel_uses_stable_manifest(self) -> None:
+        result = self._run_installer(self.expected_sha256)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._curl_log_text()
+        self.assertIn(STABLE_MANIFEST_URL, log)
+        self.assertNotIn(PREVIEW_MANIFEST_URL, log)
+        self.assertIn("https://example.invalid/herdr-linux-x86_64", log)
+        self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
+
+    def test_preview_environment_channel_uses_preview_manifest_and_schema(self) -> None:
+        result = self._run_installer(
+            manifest_data=self._preview_manifest(self.expected_sha256),
+            extra_env={"HERDR_CHANNEL": "preview"},
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._curl_log_text()
+        self.assertIn(PREVIEW_MANIFEST_URL, log)
+        self.assertNotIn(STABLE_MANIFEST_URL, log)
+        self.assertIn("https://example.invalid/preview/herdr-linux-x86_64", log)
+        self.assertNotIn("https://example.invalid/builds/herdr-linux-x86_64", log)
+        self.assertIn("v9.9.9-preview.2026-12-16-69fce95bdd0f", result.stdout)
+        self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
+
+    def test_preview_channel_argument_uses_preview_manifest_and_schema(self) -> None:
+        for args in (["--channel", "preview"], ["--channel=preview"]):
+            with self.subTest(args=args):
+                shutil.rmtree(self.install_dir, ignore_errors=True)
+                result = self._run_installer(
+                    manifest_data=self._preview_manifest(self.expected_sha256),
+                    args=args,
+                )
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                log = self._curl_log_text()
+                self.assertIn(PREVIEW_MANIFEST_URL, log)
+                self.assertNotIn(STABLE_MANIFEST_URL, log)
+                self.assertEqual(
+                    (self.install_dir / "herdr").read_bytes(), self.payload.read_bytes()
+                )
+
+    def test_invalid_channel_and_arguments_are_rejected_before_download(self) -> None:
+        cases = (
+            (
+                {"extra_env": {"HERDR_CHANNEL": "nightly"}, "args": []},
+                "invalid channel",
+            ),
+            (
+                {"extra_env": {}, "args": ["--channel", "nightly"]},
+                "invalid channel",
+            ),
+            (
+                {"extra_env": {}, "args": ["--channel"]},
+                "requires a value",
+            ),
+            (
+                {"extra_env": {}, "args": ["--unknown"]},
+                "unknown argument",
+            ),
+            (
+                {
+                    "extra_env": {"HERDR_CHANNEL": "stable"},
+                    "args": ["--channel", "preview"],
+                },
+                "conflicting channels",
+            ),
+        )
+        for case, message in cases:
+            with self.subTest(case=case):
+                self.install_dir.mkdir(exist_ok=True)
+                installed = self.install_dir / "herdr"
+                installed.write_bytes(b"existing-herdr\n")
+                result = self._run_installer(
+                    self.expected_sha256, **case
+                )
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse((self.root / "curl-called").exists())
+                self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+    def test_manifest_url_override_does_not_select_channel(self) -> None:
+        custom_url = "https://example.invalid/custom/preview.json"
+        result = self._run_installer(
+            self.expected_sha256,
+            extra_env={"HERDR_MANIFEST_URL": custom_url},
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = self._curl_log_text()
+        self.assertIn(custom_url, log)
+        self.assertNotIn(STABLE_MANIFEST_URL, log)
+        self.assertNotIn(PREVIEW_MANIFEST_URL, log)
+        self.assertIn("https://example.invalid/herdr-linux-x86_64", log)
+        self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
+
+    def test_manifest_url_override_with_preview_manifest_requires_explicit_preview(self) -> None:
+        self.install_dir.mkdir()
+        installed = self.install_dir / "herdr"
+        installed.write_bytes(b"existing-herdr\n")
+
+        result = self._run_installer(
+            manifest_data=self._preview_manifest(self.expected_sha256),
+            extra_env={"HERDR_MANIFEST_URL": PREVIEW_MANIFEST_URL},
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match selected channel", result.stderr)
+        self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+    def test_manifest_channel_mismatch_fails(self) -> None:
+        self.install_dir.mkdir()
+        installed = self.install_dir / "herdr"
+        installed.write_bytes(b"existing-herdr\n")
+
+        stable_with_preview_channel = self._stable_manifest(self.expected_sha256)
+        stable_with_preview_channel["channel"] = "preview"
+        result = self._run_installer(
+            manifest_data=stable_with_preview_channel,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match selected channel", result.stderr)
+        self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+        preview_with_stable_channel = self._preview_manifest(self.expected_sha256)
+        preview_with_stable_channel["channel"] = "stable"
+        result = self._run_installer(
+            manifest_data=preview_with_stable_channel,
+            extra_env={"HERDR_CHANNEL": "preview"},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match selected channel", result.stderr)
+        self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+    def test_schema_mismatch_fails_for_both_channels(self) -> None:
+        self.install_dir.mkdir()
+        installed = self.install_dir / "herdr"
+        installed.write_bytes(b"existing-herdr\n")
+
+        preview_without_channel = self._preview_manifest(self.expected_sha256)
+        preview_without_channel.pop("channel")
+        result = self._run_installer(
+            manifest_data=preview_without_channel,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("schema does not match stable channel", result.stderr)
+        self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+        missing_build_id = self._preview_manifest(self.expected_sha256)
+        missing_build_id.pop("build_id")
+        result = self._run_installer(
+            manifest_data=missing_build_id,
+            extra_env={"HERDR_CHANNEL": "preview"},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("schema does not match preview channel", result.stderr)
+        self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+        stable_without_channel = self._stable_manifest(self.expected_sha256)
+        result = self._run_installer(
+            manifest_data=stable_without_channel,
+            extra_env={"HERDR_CHANNEL": "preview"},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("schema does not match preview channel", result.stderr)
+        self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+    def test_parser_reads_only_top_level_assets_not_builds(self) -> None:
+        preview = self._preview_manifest(self.expected_sha256)
+        preview["assets"].pop("linux-x86_64")
+        result = self._run_installer(
+            manifest_data=preview,
+            extra_env={"HERDR_CHANNEL": "preview"},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not include a binary for linux-x86_64", result.stderr)
+        self.assertNotIn("https://example.invalid/builds/herdr-linux-x86_64", self._curl_log_text())
+
+        stable = self._stable_manifest(self.expected_sha256, include_termux=False)
+        stable["builds"] = {
+            "2026-12-16-69fce95bdd0f": {
+                "assets": {
+                    "termux-aarch64": {
+                        "url": "https://example.invalid/builds/herdr-termux-aarch64",
+                        "sha256": self.expected_sha256,
+                    }
+                }
+            }
+        }
+        result = self._run_installer(
+            manifest_data=stable,
+            extra_env={
+                "FAKE_UNAME_OS": "Android",
+                "FAKE_UNAME_M": "aarch64",
+            },
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not include a binary for termux-aarch64", result.stderr)
+        self.assertNotIn("https://example.invalid/builds/herdr-termux-aarch64", self._curl_log_text())
+
+    def test_preview_checksum_mismatch_does_not_replace_existing_binary(self) -> None:
+        self.install_dir.mkdir()
+        installed = self.install_dir / "herdr"
+        installed.write_bytes(b"existing-herdr\n")
+
+        result = self._run_installer(
+            manifest_data=self._preview_manifest("0" * 64),
+            extra_env={"HERDR_CHANNEL": "preview"},
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not match", result.stderr)
+        self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+    def test_preview_missing_checksum_fails_without_replacing_existing_binary(self) -> None:
+        self.install_dir.mkdir()
+        installed = self.install_dir / "herdr"
+        installed.write_bytes(b"existing-herdr\n")
+
+        result = self._run_installer(
+            manifest_data=self._preview_manifest(None),
+            extra_env={"HERDR_CHANNEL": "preview"},
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("valid SHA-256 checksum", result.stderr)
+        self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
 
     def test_android_termux_installs_aarch64_binary(self) -> None:
         result = self._run_installer(
@@ -173,6 +501,24 @@ exec {sha256sum} "$@"
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("detected termux/aarch64", result.stdout)
+        self.assertIn("https://example.invalid/herdr-termux-aarch64", self._curl_log_text())
+        self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
+
+    def test_android_termux_preview_installs_aarch64_preview_binary(self) -> None:
+        result = self._run_installer(
+            manifest_data=self._preview_manifest(self.expected_sha256),
+            extra_env={
+                "FAKE_UNAME_OS": "Android",
+                "FAKE_UNAME_M": "aarch64",
+                "HERDR_CHANNEL": "preview",
+            },
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("detected termux/aarch64", result.stdout)
+        log = self._curl_log_text()
+        self.assertIn(PREVIEW_MANIFEST_URL, log)
+        self.assertIn("https://example.invalid/preview/herdr-termux-aarch64", log)
         self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
 
     def test_android_termux_requires_manifest_asset(self) -> None:

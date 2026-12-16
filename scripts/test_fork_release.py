@@ -367,6 +367,9 @@ class ForkManifestInvariantTests(unittest.TestCase):
         self.assertIn(preview_url, install_ps1)
         self.assertNotIn("https://herdr.dev/latest.json", install_ps1)
         self.assertNotIn("https://herdr.dev/preview.json", install_ps1)
+        self.assertIn("Release manifest channel", install_ps1)
+        self.assertNotIn("using preview during the stable-channel rollout", install_ps1)
+        self.assertNotIn("$ManifestUrl -match", install_ps1)
         install_cmd = (REPO_ROOT / "distribution/install.cmd").read_text(encoding="utf-8")
         self.assertIn(
             "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/install.ps1",
@@ -374,6 +377,9 @@ class ForkManifestInvariantTests(unittest.TestCase):
         )
         install_sh = (REPO_ROOT / "distribution/install.sh").read_text(encoding="utf-8")
         self.assertIn(stable_url, install_sh)
+        self.assertIn(preview_url, install_sh)
+        self.assertNotIn("https://herdr.dev/latest.json", install_sh)
+        self.assertNotIn("https://herdr.dev/preview.json", install_sh)
         android_rs = (REPO_ROOT / "src/platform/android.rs").read_text(encoding="utf-8")
         self.assertIn(
             "self-update is disabled for Android/Termux builds",
@@ -453,6 +459,28 @@ class ForkWorkflowContractTests(unittest.TestCase):
         self.assertIn(".immutable // false", self.release)
         self.assertNotIn("glob('artifacts/herdr-*/*.sha256')", self.preview)
         self.assertIn("path = pathlib.Path('artifacts') / artifact", self.preview)
+
+    def test_termux_build_receives_channel_identity_inputs(self) -> None:
+        for workflow in (self.preview, self.release):
+            termux_job = workflow[workflow.index("  termux:"):]
+            job_block = termux_job.split("\n\n", 1)[0]
+            self.assertIn("uses: ./.github/workflows/termux-aarch64.yml", job_block)
+            self.assertIn("with:", job_block)
+        preview_termux = self.preview[self.preview.index("  termux:"):]
+        preview_termux = preview_termux.split("\n\n", 1)[0]
+        self.assertIn("build_channel: preview", preview_termux)
+        self.assertIn("build_id: ${{ needs.preflight.outputs.build_id }}", preview_termux)
+        self.assertIn("build_commit: ${{ needs.preflight.outputs.commit }}", preview_termux)
+        release_termux = self.release[self.release.index("  termux:"):]
+        release_termux = release_termux.split("\n\n", 1)[0]
+        self.assertIn("build_channel: stable", release_termux)
+        self.assertIn("build_commit: ${{ github.sha }}", release_termux)
+        self.assertIn("workflow_call:", self.termux)
+        for input_name in ("build_channel:", "build_id:", "build_commit:"):
+            self.assertIn(input_name, self.termux)
+        self.assertIn("HERDR_BUILD_CHANNEL: ${{ inputs.build_channel }}", self.termux)
+        self.assertIn("HERDR_BUILD_ID: ${{ inputs.build_id }}", self.termux)
+        self.assertIn("HERDR_BUILD_COMMIT: ${{ inputs.build_commit }}", self.termux)
 
     def test_fork_workflows_generate_and_validate_manifests(self) -> None:
         self.assertIn("Update fork preview manifest", self.preview)

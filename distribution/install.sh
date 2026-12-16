@@ -2,10 +2,53 @@
 set -eu
 
 BIN="herdr"
-MANIFEST_URL="${HERDR_MANIFEST_URL:-https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/latest.json}"
+STABLE_MANIFEST_URL="https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/latest.json"
+PREVIEW_MANIFEST_URL="https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/preview.json"
 INSTALL_DIR="${HERDR_INSTALL_DIR:-$HOME/.local/bin}"
 
+CHANNEL="${HERDR_CHANNEL:-}"
+CHANNEL_FROM_ARG=""
+CHANNEL_ARG_SET=0
+
+parse_args() {
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --channel)
+                [ "$#" -ge 2 ] || err "--channel requires a value: stable or preview"
+                CHANNEL_FROM_ARG="$2"
+                CHANNEL_ARG_SET=1
+                shift 2
+                ;;
+            --channel=*)
+                CHANNEL_FROM_ARG="${1#--channel=}"
+                CHANNEL_ARG_SET=1
+                shift
+                ;;
+            *)
+                err "unknown argument: $1"
+                ;;
+        esac
+    done
+
+    if [ "$CHANNEL_ARG_SET" -eq 1 ]; then
+        [ -n "$CHANNEL_FROM_ARG" ] || err "--channel requires a value: stable or preview"
+        if [ -n "$CHANNEL" ] && [ "$CHANNEL" != "$CHANNEL_FROM_ARG" ]; then
+            err "conflicting channels: HERDR_CHANNEL=${CHANNEL} and --channel ${CHANNEL_FROM_ARG}"
+        fi
+        CHANNEL="$CHANNEL_FROM_ARG"
+    fi
+    if [ -z "$CHANNEL" ]; then
+        CHANNEL="stable"
+    fi
+    case "$CHANNEL" in
+        stable|preview) ;;
+        *) err "invalid channel: ${CHANNEL} (use stable or preview)" ;;
+    esac
+}
+
 main() {
+    parse_args "$@"
+
     echo ""
     echo "      ,ww"
     echo "     wWWWWWWW_)  herdr installer"
@@ -42,37 +85,329 @@ main() {
     need curl
     need awk
 
-    # use the same manifest as `herdr update` so installs and updates agree
-    # on the public latest release.
     TARGET="${os}-${arch}"
-    log "fetching latest release manifest..."
+    case "$CHANNEL" in
+        stable)  DEFAULT_MANIFEST_URL="$STABLE_MANIFEST_URL" ;;
+        preview) DEFAULT_MANIFEST_URL="$PREVIEW_MANIFEST_URL" ;;
+    esac
+    # HERDR_MANIFEST_URL is a transport/test override only. It never selects or
+    # changes the update channel.
+    MANIFEST_URL="${HERDR_MANIFEST_URL:-$DEFAULT_MANIFEST_URL}"
+
+    log "fetching ${CHANNEL} release manifest..."
     MANIFEST="$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 20 "$MANIFEST_URL")" \
         || err "can't reach ${MANIFEST_URL}. Please try again later; GitHub might be down. Who let the sheeps out? baaa."
-    URL="$(printf '%s\n' "$MANIFEST" | awk -v target="\"${TARGET}\"" '
-        /^[[:space:]]*"assets"[[:space:]]*:/ { in_assets = 1; next }
-        in_assets && /^[[:space:]]*}/ { in_assets = 0; next }
-        in_assets && !found && index($0, target) {
-            sub(/^.*:[[:space:]]*"/, "")
-            sub(/".*$/, "")
-            print
-            found = 1
-        }
-    ')"
-    SHA256="$(printf '%s\n' "$MANIFEST" | awk -v target="\"${TARGET}\"" '
-        /^[[:space:]]*"sha256"[[:space:]]*:/ { in_sha256 = 1; next }
-        in_sha256 && /^[[:space:]]*}/ { in_sha256 = 0; next }
-        in_sha256 && !found && index($0, target) {
-            sub(/^.*:[[:space:]]*"/, "")
-            sub(/".*$/, "")
-            print
-            found = 1
-        }
-    ')"
-    VERSION="$(printf '%s\n' "$MANIFEST" | awk -F '"' '/^[[:space:]]*"version"[[:space:]]*:/ && !found { print $4; found = 1 }')"
 
-    if [ -z "$URL" ]; then
+    # Parse the canonical manifests without jq/python. Only top-level "assets",
+    # top-level "sha256", and top-level identity fields are read; nested
+    # builds.*.assets entries are skipped.
+    PARSED="$(printf '%s\n' "$MANIFEST" | awk '
+function parse_string(   c, out, esc) {
+    skip_ws()
+    if (substr(S, P, 1) != "\"") { MIN = 1; return "" }
+    P++
+    out = ""
+    while (P <= N) {
+        c = substr(S, P, 1)
+        P++
+        if (c == "\"") return out
+        if (c == "\\") {
+            if (P > N) { MIN = 1; return "" }
+            esc = substr(S, P, 1)
+            P++
+            if (esc == "\"") out = out "\""
+            else if (esc == "\\") out = out "\\"
+            else if (esc == "/") out = out "/"
+            else if (esc == "n") out = out "\n"
+            else if (esc == "r") out = out "\r"
+            else if (esc == "t") out = out "\t"
+            else if (esc == "b") out = out "\b"
+            else if (esc == "f") out = out "\f"
+            else if (esc == "u") {
+                if (P + 3 > N) { MIN = 1; return "" }
+                P += 4
+                out = out "?"
+            } else out = out esc
+        } else out = out c
+    }
+    MIN = 1
+    return ""
+}
+function skip_ws() {
+    while (P <= N) {
+        c = substr(S, P, 1)
+        if (c == " " || c == "\n" || c == "\r" || c == "\t") P++
+        else break
+    }
+}
+function skip_value(   c) {
+    if (MIN) return
+    skip_ws()
+    c = substr(S, P, 1)
+    if (c == "\"") { parse_string(); return }
+    if (c == "{") {
+        P++
+        skip_ws()
+        if (substr(S, P, 1) == "}") { P++; return }
+        while (!MIN) {
+            parse_string()
+            skip_ws()
+            if (substr(S, P, 1) != ":") { MIN = 1; return }
+            P++
+            skip_value()
+            if (MIN) return
+            skip_ws()
+            c = substr(S, P, 1)
+            if (c == ",") { P++; continue }
+            if (c == "}") { P++; return }
+            MIN = 1
+            return
+        }
+        return
+    }
+    if (c == "[") {
+        P++
+        skip_ws()
+        if (substr(S, P, 1) == "]") { P++; return }
+        while (!MIN) {
+            skip_value()
+            if (MIN) return
+            skip_ws()
+            c = substr(S, P, 1)
+            if (c == ",") { P++; continue }
+            if (c == "]") { P++; return }
+            MIN = 1
+            return
+        }
+        return
+    }
+    if (c == "") { MIN = 1; return }
+    parse_scalar()
+}
+function parse_scalar(   c, start) {
+    skip_ws()
+    c = substr(S, P, 1)
+    if (c == "\"") return parse_string()
+    start = P
+    while (P <= N) {
+        c = substr(S, P, 1)
+        if (c == "," || c == "}" || c == "]" || c == " " || c == "\n" || c == "\r" || c == "\t") break
+        P++
+    }
+    if (P == start) { MIN = 1; return "" }
+    return substr(S, start, P - start)
+}
+function parse_asset_object(target,   key, c) {
+    P++
+    skip_ws()
+    if (substr(S, P, 1) == "}") { P++; return }
+    while (!MIN) {
+        key = parse_string()
+        if (MIN) return
+        skip_ws()
+        if (substr(S, P, 1) != ":") { MIN = 1; return }
+        P++
+        skip_ws()
+        if (key == "url") asset_url[target] = parse_scalar()
+        else if (key == "sha256") asset_sha256[target] = parse_scalar()
+        else if (key == "format") asset_format[target] = parse_scalar()
+        else skip_value()
+        if (MIN) return
+        skip_ws()
+        c = substr(S, P, 1)
+        if (c == ",") P++
+        else if (c == "}") { P++; return }
+        else { MIN = 1; return }
+    }
+}
+function parse_assets(   target, c) {
+    skip_ws()
+    if (substr(S, P, 1) != "{") { MIN = 1; return }
+    P++
+    skip_ws()
+    if (substr(S, P, 1) == "}") { P++; return }
+    while (!MIN) {
+        target = parse_string()
+        if (MIN) return
+        skip_ws()
+        if (substr(S, P, 1) != ":") { MIN = 1; return }
+        P++
+        skip_ws()
+        c = substr(S, P, 1)
+        if (c == "\"") {
+            asset_schema[target] = "string"
+            asset_url[target] = parse_string()
+        } else if (c == "{") {
+            asset_schema[target] = "object"
+            parse_asset_object(target)
+        } else {
+            asset_schema[target] = "other"
+            skip_value()
+        }
+        if (MIN) return
+        skip_ws()
+        c = substr(S, P, 1)
+        if (c == ",") P++
+        else if (c == "}") { P++; return }
+        else { MIN = 1; return }
+    }
+}
+function parse_sha_map(   target, c) {
+    skip_ws()
+    if (substr(S, P, 1) != "{") { MIN = 1; return }
+    P++
+    skip_ws()
+    if (substr(S, P, 1) == "}") { P++; return }
+    while (!MIN) {
+        target = parse_string()
+        if (MIN) return
+        skip_ws()
+        if (substr(S, P, 1) != ":") { MIN = 1; return }
+        P++
+        skip_ws()
+        if (substr(S, P, 1) == "\"") sha_map[target] = parse_string()
+        else { sha_map[target] = "<non-string>"; skip_value() }
+        if (MIN) return
+        skip_ws()
+        c = substr(S, P, 1)
+        if (c == ",") P++
+        else if (c == "}") { P++; return }
+        else { MIN = 1; return }
+    }
+}
+{ if (NR == 1) S = $0; else S = S "\n" $0 }
+END {
+    N = length(S)
+    P = 1
+    MIN = 0
+    skip_ws()
+    if (substr(S, P, 1) != "{") MIN = 1
+    else {
+        P++
+        skip_ws()
+        if (substr(S, P, 1) == "}") {
+            P++
+        } else {
+            while (!MIN) {
+                key = parse_string()
+                if (MIN) break
+                skip_ws()
+                if (substr(S, P, 1) != ":") { MIN = 1; break }
+                P++
+                skip_ws()
+                if (key == "assets") parse_assets()
+                else if (key == "sha256") parse_sha_map()
+                else if (key == "channel") manifest_channel = parse_scalar()
+                else if (key == "version") manifest_version = parse_scalar()
+                else if (key == "base_version") manifest_base_version = parse_scalar()
+                else if (key == "build_id") manifest_build_id = parse_scalar()
+                else skip_value()
+                if (MIN) break
+                skip_ws()
+                c = substr(S, P, 1)
+                if (c == ",") P++
+                else if (c == "}") { P++; break }
+                else { MIN = 1; break }
+            }
+        }
+        skip_ws()
+        if (P <= N) MIN = 1
+    }
+    if (MIN) exit 1
+    print "scalar|channel|" manifest_channel
+    print "scalar|version|" manifest_version
+    print "scalar|base_version|" manifest_base_version
+    print "scalar|build_id|" manifest_build_id
+    for (t in asset_schema) {
+        print "schema|" t "|" asset_schema[t]
+        print "url|" t "|" asset_url[t]
+        print "sha256|" t "|" asset_sha256[t]
+        print "format|" t "|" asset_format[t]
+    }
+    for (t in sha_map) print "top_sha256|" t "|" sha_map[t]
+}')" || err "release manifest is not valid JSON"
+
+    MANIFEST_CHANNEL=""
+    MANIFEST_VERSION=""
+    MANIFEST_BASE_VERSION=""
+    MANIFEST_BUILD_ID=""
+    ASSET_SCHEMA=""
+    ASSET_URL=""
+    ASSET_SHA256=""
+    ASSET_FORMAT=""
+    STABLE_SHA256=""
+    while IFS='|' read -r kind key value; do
+        case "$kind" in
+            scalar)
+                case "$key" in
+                    channel) MANIFEST_CHANNEL="$value" ;;
+                    version) MANIFEST_VERSION="$value" ;;
+                    base_version) MANIFEST_BASE_VERSION="$value" ;;
+                    build_id) MANIFEST_BUILD_ID="$value" ;;
+                esac
+                ;;
+            schema)
+                if [ "$key" = "$TARGET" ]; then ASSET_SCHEMA="$value"; fi
+                ;;
+            url)
+                if [ "$key" = "$TARGET" ]; then ASSET_URL="$value"; fi
+                ;;
+            sha256)
+                if [ "$key" = "$TARGET" ]; then ASSET_SHA256="$value"; fi
+                ;;
+            format)
+                if [ "$key" = "$TARGET" ]; then ASSET_FORMAT="$value"; fi
+                ;;
+            top_sha256)
+                if [ "$key" = "$TARGET" ]; then STABLE_SHA256="$value"; fi
+                ;;
+        esac
+    done <<EOF
+$PARSED
+EOF
+
+    if [ -n "$MANIFEST_CHANNEL" ] && [ "$MANIFEST_CHANNEL" != "$CHANNEL" ]; then
+        err "release manifest channel '${MANIFEST_CHANNEL}' does not match selected channel '${CHANNEL}'"
+    fi
+
+    if [ -z "$ASSET_SCHEMA" ] && [ -z "$ASSET_URL" ]; then
         err "release manifest does not include a binary for ${TARGET}"
     fi
+
+    URL=""
+    SHA256=""
+    VERSION=""
+    if [ "$CHANNEL" = "preview" ]; then
+        if [ "$ASSET_SCHEMA" != "object" ]; then
+            err "release manifest schema does not match preview channel: expected assets.${TARGET} object with url and sha256"
+        fi
+        if [ -z "$MANIFEST_BASE_VERSION" ] || [ -z "$MANIFEST_BUILD_ID" ]; then
+            err "release manifest schema does not match preview channel: missing base_version or build_id"
+        fi
+        URL="$ASSET_URL"
+        SHA256="$ASSET_SHA256"
+        VERSION="${MANIFEST_BASE_VERSION}-preview.${MANIFEST_BUILD_ID}"
+        if [ -z "$URL" ]; then
+            err "release manifest does not include a binary for ${TARGET}"
+        fi
+    else
+        if [ "$ASSET_SCHEMA" != "string" ]; then
+            err "release manifest schema does not match stable channel: expected flat asset URLs and top-level sha256"
+        fi
+        if [ -n "$MANIFEST_BASE_VERSION" ] || [ -n "$MANIFEST_BUILD_ID" ]; then
+            err "release manifest schema does not match stable channel"
+        fi
+        if [ -z "$MANIFEST_VERSION" ]; then
+            err "release manifest schema does not match stable channel: missing version"
+        fi
+        URL="$ASSET_URL"
+        SHA256="$STABLE_SHA256"
+        VERSION="$MANIFEST_VERSION"
+        if [ -z "$URL" ]; then
+            err "release manifest does not include a binary for ${TARGET}"
+        fi
+    fi
+
     if [ "${#SHA256}" -ne 64 ]; then
         err "release manifest does not include a valid SHA-256 checksum for ${TARGET}"
     fi

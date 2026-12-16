@@ -47,11 +47,11 @@ impl Default for UpdateConfig {
 }
 
 fn default_update_channel() -> UpdateChannelConfig {
-    default_update_channel_for_build(cfg!(windows), crate::build_info::is_preview())
+    default_update_channel_for_build(crate::build_info::is_preview())
 }
 
-fn default_update_channel_for_build(is_windows: bool, is_preview: bool) -> UpdateChannelConfig {
-    if is_windows && is_preview {
+fn default_update_channel_for_build(is_preview: bool) -> UpdateChannelConfig {
+    if is_preview {
         UpdateChannelConfig::Preview
     } else {
         UpdateChannelConfig::Stable
@@ -1338,19 +1338,25 @@ manifest_check = false
     }
 
     #[test]
-    fn update_channel_default_follows_windows_build_identity() {
+    fn update_channel_default_follows_build_identity() {
         assert_eq!(
-            default_update_channel_for_build(true, true),
+            default_update_channel_for_build(true),
             UpdateChannelConfig::Preview
         );
         assert_eq!(
-            default_update_channel_for_build(true, false),
+            default_update_channel_for_build(false),
             UpdateChannelConfig::Stable
         );
-        assert_eq!(
-            default_update_channel_for_build(false, true),
-            UpdateChannelConfig::Stable
-        );
+    }
+
+    #[test]
+    fn explicit_update_channel_overrides_preview_build_default() {
+        let toml = r#"
+[update]
+channel = "stable"
+"#;
+        let config: Config = toml::from_str(toml).unwrap();
+        assert_eq!(config.update.channel, UpdateChannelConfig::Stable);
     }
 
     #[test]

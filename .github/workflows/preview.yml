@@ -289,6 +289,10 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/termux-aarch64.yml
+    with:
+      build_channel: preview
+      build_id: ${{ needs.preflight.outputs.build_id }}
+      build_commit: ${{ needs.preflight.outputs.commit }}
 
   publish:
     needs: [preflight, build, termux]

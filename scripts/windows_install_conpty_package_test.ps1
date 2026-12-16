@@ -149,9 +149,13 @@ $stableManifestPath = Join-Path $webRoot "latest.json"
 $customPreviewManifestPath = Join-Path $webRoot "candidate.json"
 $customPreviewManifest = $previewManifest | ConvertFrom-Json
 $customPreviewManifest.PSObject.Properties.Remove("channel")
+$mismatchedPreviewManifestPath = Join-Path $webRoot "mismatched-preview.json"
+$mismatchedPreviewManifest = $previewManifest | ConvertFrom-Json
+$mismatchedPreviewManifest.channel = "stable"
 $previewManifest | Out-File -LiteralPath $previewManifestPath -Encoding utf8
 $legacyStableManifest | Out-File -LiteralPath $stableManifestPath -Encoding utf8
 $customPreviewManifest | ConvertTo-Json -Depth 5 | Out-File -LiteralPath $customPreviewManifestPath -Encoding utf8
+$mismatchedPreviewManifest | ConvertTo-Json -Depth 5 | Out-File -LiteralPath $mismatchedPreviewManifestPath -Encoding utf8
 
 $server = $null
 $oldHerdrHome = $env:HERDR_HOME
@@ -212,10 +216,45 @@ try {
     $legacyStableManifest | Out-File -LiteralPath $stableManifestPath -Encoding utf8
     $env:HERDR_HOME = Join-Path $root "unused\..\home"
     $env:Path = $oldProcessPath
-    & $installerPath `
-        -ManifestUrl $stableManifestUrl `
-        -InstallDir $installDir `
-        -ExpectedBuildId "installer-test"
+    $legacyFallbackRejected = $false
+    try {
+        & $installerPath `
+            -ManifestUrl $stableManifestUrl `
+            -InstallDir $installDir `
+            -ExpectedBuildId "installer-test"
+    } catch {
+        if ($_.Exception.Message -notlike "Release manifest does not include a binary for windows-x86_64.*") {
+            throw
+        }
+        $legacyFallbackRejected = $true
+    }
+    if (-not $legacyFallbackRejected) {
+        throw "installer silently switched channels when the stable manifest lacked a Windows asset"
+    }
+    $previewReleases = Join-Path $herdrHome "packages\standalone\releases"
+    if (Test-Path -LiteralPath $previewReleases -PathType Container) {
+        if (@(Get-ChildItem -LiteralPath $previewReleases -Directory |
+            Where-Object { $_.Name.StartsWith("0.0.0-preview.") }).Count -ne 0) {
+            throw "installer installed a preview release after a stable manifest schema failure"
+        }
+    }
+
+    $mismatchedChannelRejected = $false
+    try {
+        & $installerPath `
+            -Channel preview `
+            -ManifestUrl "http://127.0.0.1:$port/mismatched-preview.json" `
+            -InstallDir $installDir `
+            -ExpectedBuildId "installer-test"
+    } catch {
+        if ($_.Exception.Message -notlike "Release manifest channel*does not match selected channel*") {
+            throw
+        }
+        $mismatchedChannelRejected = $true
+    }
+    if (-not $mismatchedChannelRejected) {
+        throw "installer accepted a manifest whose channel did not match the selected channel"
+    }
 
     # Keep the existing positional web-installer contract, including Retain in slot five.
     & $installerPath "preview" $previewManifestUrl $installDir "installer-test" 3

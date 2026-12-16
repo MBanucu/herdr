@@ -198,7 +198,8 @@ public static extern System.IntPtr SendMessageTimeout(
 function Get-ManifestAsset {
     param(
         [object]$Manifest,
-        [string]$Target
+        [string]$Target,
+        [string]$SelectedChannel
     )
 
     $property = $Manifest.assets.PSObject.Properties[$Target]
@@ -206,6 +207,42 @@ function Get-ManifestAsset {
         throw "Release manifest does not include a binary for $Target."
     }
 
+    $asset = $property.Value
+    if ($SelectedChannel -eq "preview") {
+        if ($asset -is [string]) {
+            throw "Release manifest schema does not match preview channel: expected an asset object with url and sha256 for $Target."
+        }
+        $urlProperty = $asset.PSObject.Properties["url"]
+        if ($null -eq $urlProperty -or [string]::IsNullOrWhiteSpace([string]$urlProperty.Value)) {
+            throw "Release manifest asset $Target is missing a URL."
+        }
+        $url = [string]$urlProperty.Value
+        $shaProperty = $asset.PSObject.Properties["sha256"]
+        if ($null -eq $shaProperty -or [string]::IsNullOrWhiteSpace([string]$shaProperty.Value)) {
+            throw "Release manifest asset $Target is missing a SHA-256 checksum."
+        }
+        $sha256 = [string]$shaProperty.Value
+        $formatProperty = $asset.PSObject.Properties["format"]
+        $format = if ($null -eq $formatProperty -or [string]::IsNullOrWhiteSpace([string]$formatProperty.Value)) {
+            if ($url.EndsWith(".zip", [System.StringComparison]::OrdinalIgnoreCase)) { "zip" } else { "exe" }
+        } else {
+            [string]$formatProperty.Value
+        }
+        if ($format -notin @("zip", "exe")) {
+            throw "Release manifest asset $Target has unsupported format '$format'."
+        }
+        return [PSCustomObject]@{
+            Url = $url
+            Sha256 = $sha256
+            Format = $format
+        }
+    }
+
+    if ($asset -isnot [string]) {
+        throw "Release manifest schema does not match stable channel: expected flat asset URLs and top-level sha256."
+    }
+
+    $url = [string]$asset
     $sha256 = $null
     $shaMapProperty = $Manifest.PSObject.Properties["sha256"]
     if ($null -ne $shaMapProperty -and $null -ne $shaMapProperty.Value) {
@@ -215,40 +252,10 @@ function Get-ManifestAsset {
         }
     }
 
-    $asset = $property.Value
-    if ($asset -is [string]) {
-        $url = [string]$asset
-        return [PSCustomObject]@{
-            Url = $url
-            Sha256 = $sha256
-            Format = if ($url.EndsWith(".zip", [System.StringComparison]::OrdinalIgnoreCase)) { "zip" } else { "exe" }
-        }
-    }
-
-    $urlProperty = $asset.PSObject.Properties["url"]
-    if ($null -eq $urlProperty -or [string]::IsNullOrWhiteSpace([string]$urlProperty.Value)) {
-        throw "Release manifest asset $Target is missing a URL."
-    }
-
-    $url = [string]$urlProperty.Value
-    $formatProperty = $asset.PSObject.Properties["format"]
-    $format = if ($null -eq $formatProperty -or [string]::IsNullOrWhiteSpace([string]$formatProperty.Value)) {
-        if ($url.EndsWith(".zip", [System.StringComparison]::OrdinalIgnoreCase)) { "zip" } else { "exe" }
-    } else {
-        [string]$formatProperty.Value
-    }
-    if ($format -notin @("zip", "exe")) {
-        throw "Release manifest asset $Target has unsupported format '$format'."
-    }
-    $shaProperty = $asset.PSObject.Properties["sha256"]
-    if ($null -ne $shaProperty -and -not [string]::IsNullOrWhiteSpace([string]$shaProperty.Value)) {
-        $sha256 = [string]$shaProperty.Value
-    }
-
     return [PSCustomObject]@{
         Url = $url
         Sha256 = $sha256
-        Format = $format
+        Format = if ($url.EndsWith(".zip", [System.StringComparison]::OrdinalIgnoreCase)) { "zip" } else { "exe" }
     }
 }
 
@@ -771,8 +778,6 @@ if ($useLocalPackage) {
             }
             $Channel = $detectedChannel
             Write-Step "Preserving existing Herdr $Channel channel"
-        } elseif (-not [string]::IsNullOrWhiteSpace($ManifestUrl) -and $ManifestUrl -match "/preview\.json$") {
-            $Channel = "preview"
         } else {
             $Channel = "stable"
         }
@@ -789,28 +794,19 @@ if ($useLocalPackage) {
     Write-Step "Fetching Herdr $Channel manifest"
     $manifest = Get-RemoteManifest -Uri $ManifestUrl
     $manifestChannelProperty = $manifest.PSObject.Properties["channel"]
-    if (-not $channelWasExplicit -and $null -ne $manifestChannelProperty -and [string]$manifestChannelProperty.Value -eq "preview") {
-        $Channel = "preview"
+    if ($null -ne $manifestChannelProperty -and -not [string]::IsNullOrWhiteSpace([string]$manifestChannelProperty.Value)) {
+        $manifestChannel = [string]$manifestChannelProperty.Value
+        if ($manifestChannel -ne $Channel) {
+            throw "Release manifest channel '$manifestChannel' does not match selected channel '$Channel'."
+        }
     }
-    $assetsProperty = $manifest.PSObject.Properties["assets"]
-    $assetProperty = if ($null -eq $assetsProperty) {
-        $null
-    } else {
-        $assetsProperty.Value.PSObject.Properties[$target]
-    }
-    if ($null -eq $assetProperty -and
-        -not $channelWasExplicit -and
-        $Channel -eq "stable" -and
-        $ManifestUrl -match "/latest\.json$") {
-        Write-WarningStep "The stable manifest does not include Windows yet; using preview during the stable-channel rollout."
-        $Channel = "preview"
-        $ManifestUrl = $ManifestUrl.Substring(0, $ManifestUrl.Length - "latest.json".Length) + "preview.json"
-        Write-Step "Fetching Herdr preview manifest"
-        $manifest = Get-RemoteManifest -Uri $ManifestUrl
-    }
-    $asset = Get-ManifestAsset -Manifest $manifest -Target $target
-    if (-not [string]::IsNullOrWhiteSpace($ExpectedBuildId) -and [string]$manifest.build_id -ne $ExpectedBuildId) {
-        throw "Preview manifest changed while updating. Expected build $ExpectedBuildId but found $($manifest.build_id). Run herdr update again."
+    $asset = Get-ManifestAsset -Manifest $manifest -Target $target -SelectedChannel $Channel
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedBuildId)) {
+        $manifestBuildIdProperty = $manifest.PSObject.Properties["build_id"]
+        $manifestBuildId = if ($null -eq $manifestBuildIdProperty) { "" } else { [string]$manifestBuildIdProperty.Value }
+        if ($manifestBuildId -ne $ExpectedBuildId) {
+            throw "Preview manifest changed while updating. Expected build $ExpectedBuildId but found $manifestBuildId. Run herdr update again."
+        }
     }
     $versionIdentity = Resolve-HerdrVersion -Manifest $manifest -SelectedChannel $Channel
 }

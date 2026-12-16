@@ -46,7 +46,16 @@ curl.exe -fsSLo install.cmd https://raw.githubusercontent.com/MBanucu/herdr/refs
 herdr
 ```
 
-Homebrew, mise, and Nix installs, verification, and manual downloads: https://herdr.dev/docs/install/. Direct installs use the stable channel by default and update with `herdr update`; preview is opt-in. Package-manager installs update through that package manager. Check the version with `herdr --version`.
+To install a fork preview explicitly on Linux or macOS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/install.sh \
+  | HERDR_CHANNEL=preview sh
+```
+
+or pass `--channel preview` (`sh -s -- --channel preview`). On Windows, set `HERDR_CHANNEL=preview` or pass `-Channel preview` to `install.ps1`. The installer defaults to stable, validates the selected manifest channel and schema, and never switches channels implicitly; `HERDR_MANIFEST_URL` is only a transport override.
+
+Homebrew, mise, and Nix installs, verification, and manual downloads: https://herdr.dev/docs/install/. New direct installs use the stable channel by default and update with `herdr update`; preview installs are explicit and preview builds default to the preview update channel on every platform, so they stay on preview until switched with `herdr channel set stable`. Package-manager installs update through that package manager. Check the version with `herdr --version`.
 
 ## First-run walkthrough
 

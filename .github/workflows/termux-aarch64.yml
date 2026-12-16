@@ -11,7 +11,39 @@ name: Termux aarch64
 
 on:
   workflow_call:
+    inputs:
+      build_channel:
+        description: Build identity channel (stable or preview)
+        required: false
+        type: string
+        default: stable
+      build_id:
+        description: Preview build id included in preview version identity
+        required: false
+        type: string
+        default: ""
+      build_commit:
+        description: Source commit recorded as build identity
+        required: false
+        type: string
+        default: ""
   workflow_dispatch:
+    inputs:
+      build_channel:
+        description: Build identity channel (stable or preview)
+        required: false
+        type: string
+        default: stable
+      build_id:
+        description: Preview build id included in preview version identity
+        required: false
+        type: string
+        default: ""
+      build_commit:
+        description: Source commit recorded as build identity
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -31,6 +63,10 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      HERDR_BUILD_CHANNEL: ${{ inputs.build_channel }}
+      HERDR_BUILD_ID: ${{ inputs.build_id }}
+      HERDR_BUILD_COMMIT: ${{ inputs.build_commit }}
     steps:
       - uses: actions/checkout@v7
 
