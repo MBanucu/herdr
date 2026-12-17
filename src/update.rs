@@ -199,6 +199,8 @@ impl AssetRef {
 #[derive(Deserialize)]
 struct UpdateManifest {
     version: String,
+    #[serde(default)]
+    channel: Option<String>,
     #[cfg(not(windows))]
     endpoint_generation: Option<u32>,
     /// Thin-client protocol spoken by this release, when advertised by the manifest.
@@ -383,11 +385,47 @@ fn handle_manifest_announcement(version: &str, value: Option<&serde_json::Value>
     }
 }
 
+fn fork_stable_asset_name(asset_key: &str) -> Option<&'static str> {
+    match asset_key {
+        "linux-x86_64" => Some("herdr-linux-x86_64"),
+        "linux-aarch64" => Some("herdr-linux-aarch64"),
+        "termux-aarch64" => Some("herdr-termux-aarch64"),
+        "windows-x86_64" => Some("herdr-windows-x86_64.zip"),
+        _ => None,
+    }
+}
+
+fn validate_stable_manifest_channel(channel: Option<&str>) -> Result<(), String> {
+    match channel {
+        Some("stable") => Ok(()),
+        Some(other) => Err(format!(
+            "invalid stable manifest channel '{other}': expected 'stable'"
+        )),
+        None => Err(
+            "stable channel is not yet published for this fork; release manifest is missing the stable channel marker. Use the preview channel (`herdr channel set preview` then `herdr update`) instead"
+                .into(),
+        ),
+    }
+}
+
+fn validate_fork_stable_asset_url(url: &str, asset_key: &str, tag: &str) -> Result<(), String> {
+    let asset_name = fork_stable_asset_name(asset_key)
+        .ok_or_else(|| format!("unsupported stable update target: {asset_key}"))?;
+    let expected = format!("https://github.com/MBanucu/herdr/releases/download/{tag}/{asset_name}");
+    if url != expected {
+        return Err(format!(
+            "stable update asset URL for {asset_key} must be a fork release URL for {tag}: expected {expected}, got {url}"
+        ));
+    }
+    Ok(())
+}
+
 fn release_info_from_manifest(
     manifest: &UpdateManifest,
     current: &Version,
     installed_is_preview: bool,
 ) -> Result<Option<ReleaseInfo>, String> {
+    validate_stable_manifest_channel(manifest.channel.as_deref())?;
     let latest = Version::parse(&manifest.version)
         .ok_or_else(|| format!("invalid version in update manifest: {}", manifest.version))?;
 
@@ -410,6 +448,8 @@ fn release_info_from_manifest(
         .get(&asset_key)
         .ok_or_else(|| format!("no binary for {asset_key} in update manifest"))?;
     let download_url = asset.url.clone();
+    let tag = format!("v{}", manifest.version.trim_start_matches('v'));
+    validate_fork_stable_asset_url(&download_url, &asset_key, &tag)?;
     let sha256 = asset
         .sha256
         .clone()
@@ -2587,16 +2627,23 @@ fn platform_target() -> (&'static str, &'static str) {
 mod channel_tests {
     use super::*;
 
+    fn stable_asset_url(version: &str, asset_key: &str) -> String {
+        let name = fork_stable_asset_name(asset_key).expect("supported test platform");
+        format!("https://github.com/MBanucu/herdr/releases/download/v{version}/{name}")
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn manifests() -> (UpdateManifest, PreviewManifest) {
         let (os, arch) = platform_target();
         let asset_key = format!("{os}-{arch}");
         let stable = serde_json::from_value(serde_json::json!({
             "version": "0.9.5",
+            "channel": "stable",
             "notes": "stable notes",
             "protocol": 22,
             "endpoint_generation": 1,
             "assets": { (asset_key.clone()): {
-                "url": "https://example.com/stable.zip",
+                "url": stable_asset_url("0.9.5", &asset_key),
                 "sha256": "stable-checksum",
                 "format": "zip"
             }}
@@ -2621,9 +2668,15 @@ mod channel_tests {
         (stable, preview)
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn preview_channel_reconciles_releases_without_downgrading_or_reinstalling() {
         use UpdateChannel::{Preview, Stable};
+        let (os, arch) = platform_target();
+        let asset_key = format!("{os}-{arch}");
+        if fork_stable_asset_name(&asset_key).is_none() {
+            return;
+        }
 
         for (current, installed_build, stable_version, preview_base, expected) in [
             (
@@ -2658,6 +2711,8 @@ mod channel_tests {
         ] {
             let (mut stable, mut preview) = manifests();
             stable.version = stable_version.into();
+            stable.assets.get_mut(&asset_key).unwrap().url =
+                stable_asset_url(stable_version, &asset_key);
             preview.base_version = preview_base.into();
             let release = release_info_from_manifests(
                 &stable,
@@ -2674,10 +2729,12 @@ mod channel_tests {
             );
             if let Some(release) = release {
                 let source = release.channel.as_str();
-                assert_eq!(
-                    release.download_url,
-                    format!("https://example.com/{source}.zip")
-                );
+                let expected_url = if source == "stable" {
+                    stable_asset_url(stable_version, &asset_key)
+                } else {
+                    "https://example.com/preview.zip".to_string()
+                };
+                assert_eq!(release.download_url, expected_url);
                 assert_eq!(release.notes_body, format!("{source} notes"));
                 assert_eq!(release.sha256, Some(format!("{source}-checksum")));
                 #[cfg(not(windows))]
@@ -2689,8 +2746,13 @@ mod channel_tests {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn preview_channel_validates_assets_only_for_the_selected_release() {
+        let (os, arch) = platform_target();
+        if fork_stable_asset_name(&format!("{os}-{arch}")).is_none() {
+            return;
+        }
         let (mut stable, mut preview) = manifests();
         let current = Version::parse("0.9.4").unwrap();
         let preview_assets = std::mem::take(&mut preview.assets);
@@ -2719,8 +2781,13 @@ mod channel_tests {
         assert_eq!(release.channel, UpdateChannel::Preview);
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn explicit_stable_channel_still_allows_returning_from_a_newer_preview() {
+        let (os, arch) = platform_target();
+        if fork_stable_asset_name(&format!("{os}-{arch}")).is_none() {
+            return;
+        }
         let (stable, _) = manifests();
         let release = release_info_from_manifests(
             &stable,
@@ -2733,6 +2800,96 @@ mod channel_tests {
         .expect("explicit stable selection permits a downgrade");
         assert_eq!(release.identity, "0.9.5");
         assert_eq!(release.channel, UpdateChannel::Stable);
+    }
+
+    #[test]
+    fn stable_manifest_rejects_missing_or_wrong_channel() {
+        let baseline: UpdateManifest = serde_json::from_value(serde_json::json!({
+            "version": "99.99.99",
+            "notes": "stable notes",
+            "assets": {}
+        }))
+        .unwrap();
+        let err = release_info_from_manifest(&baseline, &Version::parse("0.1.0").unwrap(), false)
+            .unwrap_err();
+        assert!(err.contains("not yet published for this fork"), "{err}");
+        assert!(err.contains("preview channel"), "{err}");
+
+        let wrong: UpdateManifest = serde_json::from_value(serde_json::json!({
+            "version": "99.99.99",
+            "channel": "preview",
+            "notes": "stable notes",
+            "assets": {}
+        }))
+        .unwrap();
+        let err = release_info_from_manifest(&wrong, &Version::parse("0.1.0").unwrap(), false)
+            .unwrap_err();
+        assert!(err.contains("invalid stable manifest channel"), "{err}");
+    }
+
+    #[test]
+    fn fork_stable_asset_url_rejects_wrong_origins_tags_and_names() {
+        let expected = stable_asset_url("0.9.6", "linux-x86_64");
+        validate_fork_stable_asset_url(&expected, "linux-x86_64", "v0.9.6").unwrap();
+        let invalid = [
+            "https://github.com/herdrdev/herdr/releases/download/v0.9.6/herdr-linux-x86_64",
+            "https://github.com/other/herdr/releases/download/v0.9.6/herdr-linux-x86_64",
+            "https://example.com/herdr/releases/download/v0.9.6/herdr-linux-x86_64",
+            "https://github.com/MBanucu/herdr/releases/download/v0.9.5/herdr-linux-x86_64",
+            "https://github.com/MBanucu/herdr/releases/download/v0.9.6/herdr-linux-aarch64",
+            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/herdr-linux-x86_64",
+        ];
+        for url in invalid {
+            let err = validate_fork_stable_asset_url(url, "linux-x86_64", "v0.9.6")
+                .expect_err("invalid URL");
+            assert!(err.contains("must be a fork release URL"), "{err}");
+        }
+        let err = validate_fork_stable_asset_url(
+            "https://github.com/MBanucu/herdr/releases/download/v0.9.6/herdr-macos-aarch64",
+            "macos-aarch64",
+            "v0.9.6",
+        )
+        .unwrap_err();
+        assert!(err.contains("unsupported stable update target"), "{err}");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn stable_manifest_accepts_valid_fork_manifest_and_rejects_baseline_or_bad_origin() {
+        let (os, arch) = platform_target();
+        let asset_key = format!("{os}-{arch}");
+        let Some(asset_name) = fork_stable_asset_name(&asset_key) else {
+            return;
+        };
+        let (stable, _) = manifests();
+        let release = release_info_from_manifest(&stable, &Version::parse("0.9.4").unwrap(), false)
+            .unwrap()
+            .expect("stable update");
+        assert_eq!(release.channel, UpdateChannel::Stable);
+        assert_eq!(release.download_url, stable_asset_url("0.9.5", &asset_key));
+
+        let baseline: UpdateManifest = serde_json::from_value(serde_json::json!({
+            "version": "0.9.5",
+            "notes": "stable notes",
+            "assets": { (asset_key.clone()): {
+                "url": format!("https://github.com/herdrdev/herdr/releases/download/v0.9.5/{asset_name}"),
+                "sha256": "stable-checksum",
+                "format": "zip"
+            }}
+        }))
+        .unwrap();
+        let err = release_info_from_manifest(&baseline, &Version::parse("0.9.4").unwrap(), true)
+            .unwrap_err();
+        assert!(err.contains("not yet published for this fork"), "{err}");
+        assert!(err.contains("preview channel"), "{err}");
+
+        let (mut wrong_origin, _) = manifests();
+        wrong_origin.assets.get_mut(&asset_key).unwrap().url =
+            format!("https://github.com/herdrdev/herdr/releases/download/v0.9.5/{asset_name}");
+        let err =
+            release_info_from_manifest(&wrong_origin, &Version::parse("0.9.4").unwrap(), false)
+                .unwrap_err();
+        assert!(err.contains("must be a fork release URL"), "{err}");
     }
 
     #[test]
@@ -4064,16 +4221,21 @@ mod tests {
         assert!(serde_json::from_str::<UpdateManifest>(json).is_err());
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn stable_update_requires_asset_checksum() {
         let (os, arch) = platform_target();
         let asset_key = format!("{os}-{arch}");
+        let Some(asset_name) = fork_stable_asset_name(&asset_key) else {
+            return;
+        };
         let json = format!(
             r####"{{
                 "version": "99.99.99",
+                "channel": "stable",
                 "notes": "### Changed\n- One",
                 "assets": {{
-                    "{asset_key}": "https://example.com/herdr"
+                    "{asset_key}": "https://github.com/MBanucu/herdr/releases/download/v99.99.99/{asset_name}"
                 }}
             }}"####
         );
@@ -4086,13 +4248,20 @@ mod tests {
         );
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn invalid_manifest_announcement_does_not_block_release_info() {
         let (os, arch) = platform_target();
         let asset_key = format!("{os}-{arch}");
+        let Some(asset_name) = fork_stable_asset_name(&asset_key) else {
+            return;
+        };
+        let expected_url =
+            format!("https://github.com/MBanucu/herdr/releases/download/v99.99.99/{asset_name}");
         let json = format!(
             r####"{{
                 "version": "99.99.99",
+                "channel": "stable",
                 "protocol": 4,
                 "notes": "### Changed\n- One",
                 "announcement": {{
@@ -4102,7 +4271,7 @@ mod tests {
                 }},
                 "assets": {{
                     "{asset_key}": {{
-                        "url": "https://example.com/herdr",
+                        "url": "{expected_url}",
                         "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     }}
                 }}
@@ -4116,7 +4285,7 @@ mod tests {
             .expect("release info");
 
         assert_eq!(release.version, Version::parse("99.99.99").unwrap());
-        assert_eq!(release.download_url, "https://example.com/herdr");
+        assert_eq!(release.download_url, expected_url);
     }
 
     #[test]
