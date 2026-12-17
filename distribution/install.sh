@@ -94,6 +94,11 @@ main() {
     need awk
 
     TARGET="${os}-${arch}"
+    case "$TARGET" in
+        linux-x86_64|linux-aarch64|termux-aarch64) ;;
+        *) err "unsupported release target: ${TARGET} (fork releases publish only linux-x86_64, linux-aarch64, termux-aarch64, windows-x86_64)" ;;
+    esac
+
     case "$CHANNEL" in
         stable)  DEFAULT_MANIFEST_URL="$STABLE_MANIFEST_URL" ;;
         preview) DEFAULT_MANIFEST_URL="$PREVIEW_MANIFEST_URL" ;;
@@ -374,8 +379,15 @@ END {
 $PARSED
 EOF
 
-    if [ -n "$MANIFEST_CHANNEL" ] && [ "$MANIFEST_CHANNEL" != "$CHANNEL" ]; then
-        err "release manifest channel '${MANIFEST_CHANNEL}' does not match selected channel '${CHANNEL}'"
+    if [ "$CHANNEL" = "stable" ]; then
+        if [ -z "$MANIFEST_CHANNEL" ]; then
+            err "no fork stable release is published yet; release manifest has no stable channel marker. Use HERDR_CHANNEL=preview (or --channel preview) to install the preview channel"
+        fi
+        if [ "$MANIFEST_CHANNEL" != "stable" ]; then
+            err "release manifest channel '${MANIFEST_CHANNEL}' does not match selected channel 'stable'"
+        fi
+    elif [ -n "$MANIFEST_CHANNEL" ] && [ "$MANIFEST_CHANNEL" != "preview" ]; then
+        err "release manifest channel '${MANIFEST_CHANNEL}' does not match selected channel 'preview'"
     fi
 
     if [ -z "$ASSET_SCHEMA" ] && [ -z "$ASSET_URL" ]; then
@@ -414,6 +426,23 @@ EOF
         if [ -z "$URL" ]; then
             err "release manifest does not include a binary for ${TARGET}"
         fi
+    fi
+
+    case "$TARGET" in
+        linux-x86_64)   EXPECTED_ASSET_NAME="herdr-linux-x86_64" ;;
+        linux-aarch64)  EXPECTED_ASSET_NAME="herdr-linux-aarch64" ;;
+        termux-aarch64) EXPECTED_ASSET_NAME="herdr-termux-aarch64" ;;
+        windows-x86_64) EXPECTED_ASSET_NAME="herdr-windows-x86_64.zip" ;;
+        *) err "unsupported release target: ${TARGET}" ;;
+    esac
+    if [ "$CHANNEL" = "preview" ]; then
+        EXPECTED_TAG="preview-${MANIFEST_BUILD_ID}"
+    else
+        EXPECTED_TAG="v${MANIFEST_VERSION}"
+    fi
+    EXPECTED_URL="https://github.com/MBanucu/herdr/releases/download/${EXPECTED_TAG}/${EXPECTED_ASSET_NAME}"
+    if [ "$URL" != "$EXPECTED_URL" ]; then
+        err "release manifest asset URL for ${TARGET} must be a fork release URL for ${EXPECTED_TAG}: expected ${EXPECTED_URL}, got ${URL}"
     fi
 
     if [ "${#SHA256}" -ne 64 ]; then

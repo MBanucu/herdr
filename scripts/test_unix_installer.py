@@ -21,6 +21,19 @@ PREVIEW_MANIFEST_URL = (
     "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/"
     "distribution/preview.json"
 )
+FORK_RELEASE_BASE = "https://github.com/MBanucu/herdr/releases/download"
+STABLE_VERSION = "9.9.9"
+PREVIEW_BUILD_ID = "2026-12-16-69fce95bdd0f"
+FORK_ASSET_NAMES = {
+    "linux-x86_64": "herdr-linux-x86_64",
+    "linux-aarch64": "herdr-linux-aarch64",
+    "termux-aarch64": "herdr-termux-aarch64",
+    "windows-x86_64": "herdr-windows-x86_64.zip",
+}
+
+
+def fork_asset_url(tag: str, target: str) -> str:
+    return f"{FORK_RELEASE_BASE}/{tag}/{FORK_ASSET_NAMES[target]}"
 
 
 @unittest.skipUnless(os.name == "posix", "Unix installer requires a POSIX host")
@@ -46,7 +59,7 @@ class UnixInstallerTests(unittest.TestCase):
             "uname",
             """#!/bin/sh
 case "$1" in
-  -s) echo Linux ;;
+  -s) echo "${FAKE_UNAME_S:-Linux}" ;;
   -m) echo "${FAKE_UNAME_M:-x86_64}" ;;
   -o)
     [ "${FAKE_UNAME_OS_UNAVAILABLE:-}" != "1" ] || exit 1
@@ -135,17 +148,19 @@ echo "SHA256(stdin)= $hash"
     def _stable_manifest(
         self, checksum: str | None, include_termux: bool = True
     ) -> dict[str, object]:
+        tag = f"v{STABLE_VERSION}"
         manifest: dict[str, object] = {
-            "version": "9.9.9",
+            "version": STABLE_VERSION,
+            "channel": "stable",
             "assets": {
-                "linux-x86_64": "https://example.invalid/herdr-linux-x86_64",
+                "linux-x86_64": fork_asset_url(tag, "linux-x86_64"),
             },
         }
         if checksum is not None:
             manifest["sha256"] = {"linux-x86_64": checksum}
         if include_termux:
-            manifest["assets"]["termux-aarch64"] = (
-                "https://example.invalid/herdr-termux-aarch64"
+            manifest["assets"]["termux-aarch64"] = fork_asset_url(
+                tag, "termux-aarch64"
             )
             if checksum is not None:
                 manifest["sha256"]["termux-aarch64"] = checksum
@@ -154,20 +169,21 @@ echo "SHA256(stdin)= $hash"
     def _preview_manifest(
         self, checksum: str | None, include_termux: bool = True
     ) -> dict[str, object]:
+        build_id = PREVIEW_BUILD_ID
+        tag = f"preview-{build_id}"
         assets: dict[str, object] = {
             "linux-x86_64": {
-                "url": "https://example.invalid/preview/herdr-linux-x86_64",
+                "url": fork_asset_url(tag, "linux-x86_64"),
             }
         }
         if checksum is not None:
             assets["linux-x86_64"]["sha256"] = checksum
         if include_termux:
             assets["termux-aarch64"] = {
-                "url": "https://example.invalid/preview/herdr-termux-aarch64",
+                "url": fork_asset_url(tag, "termux-aarch64"),
             }
             if checksum is not None:
                 assets["termux-aarch64"]["sha256"] = checksum
-        build_id = "2026-12-16-69fce95bdd0f"
         return {
             "schema_version": 1,
             "channel": "preview",
@@ -305,7 +321,7 @@ echo "SHA256(stdin)= $hash"
         log = self._curl_log_text()
         self.assertIn(STABLE_MANIFEST_URL, log)
         self.assertNotIn(PREVIEW_MANIFEST_URL, log)
-        self.assertIn("https://example.invalid/herdr-linux-x86_64", log)
+        self.assertIn(fork_asset_url(f"v{STABLE_VERSION}", "linux-x86_64"), log)
         self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
 
     def test_preview_environment_channel_uses_preview_manifest_and_schema(self) -> None:
@@ -318,7 +334,9 @@ echo "SHA256(stdin)= $hash"
         log = self._curl_log_text()
         self.assertIn(PREVIEW_MANIFEST_URL, log)
         self.assertNotIn(STABLE_MANIFEST_URL, log)
-        self.assertIn("https://example.invalid/preview/herdr-linux-x86_64", log)
+        self.assertIn(
+            fork_asset_url(f"preview-{PREVIEW_BUILD_ID}", "linux-x86_64"), log
+        )
         self.assertNotIn("https://example.invalid/builds/herdr-linux-x86_64", log)
         self.assertIn("v9.9.9-preview.2026-12-16-69fce95bdd0f", result.stdout)
         self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
@@ -392,7 +410,7 @@ echo "SHA256(stdin)= $hash"
         self.assertIn(custom_url, log)
         self.assertNotIn(STABLE_MANIFEST_URL, log)
         self.assertNotIn(PREVIEW_MANIFEST_URL, log)
-        self.assertIn("https://example.invalid/herdr-linux-x86_64", log)
+        self.assertIn(fork_asset_url(f"v{STABLE_VERSION}", "linux-x86_64"), log)
         self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
 
     def test_manifest_url_override_with_preview_manifest_requires_explicit_preview(self) -> None:
@@ -439,7 +457,7 @@ echo "SHA256(stdin)= $hash"
         installed.write_bytes(b"existing-herdr\n")
 
         preview_without_channel = self._preview_manifest(self.expected_sha256)
-        preview_without_channel.pop("channel")
+        preview_without_channel["channel"] = "stable"
         result = self._run_installer(
             manifest_data=preview_without_channel,
         )
@@ -458,6 +476,7 @@ echo "SHA256(stdin)= $hash"
         self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
 
         stable_without_channel = self._stable_manifest(self.expected_sha256)
+        stable_without_channel.pop("channel")
         result = self._run_installer(
             manifest_data=stable_without_channel,
             extra_env={"HERDR_CHANNEL": "preview"},
@@ -465,6 +484,130 @@ echo "SHA256(stdin)= $hash"
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("schema does not match preview channel", result.stderr)
         self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+    def test_stable_rejects_imported_upstream_baseline_with_preview_guidance(self) -> None:
+        self.install_dir.mkdir()
+        installed = self.install_dir / "herdr"
+        installed.write_bytes(b"existing-herdr\n")
+        upstream_assets = {
+            target: (
+                "https://github.com/herdrdev/herdr/releases/download/v0.9.5/"
+                f"herdr-{target if target != 'windows-x86_64' else 'windows-x86_64.zip'}"
+            )
+            for target in (
+                "linux-x86_64",
+                "linux-aarch64",
+                "macos-x86_64",
+                "macos-aarch64",
+                "windows-x86_64",
+            )
+        }
+        baseline = {
+            "version": "0.9.5",
+            "protocol": 22,
+            "endpoint_generation": 1,
+            "notes": "Imported upstream baseline",
+            "assets": upstream_assets,
+            "sha256": {
+                target: "9" * 64 for target in upstream_assets
+            },
+            "releases": {
+                "0.9.5": {
+                    "notes": "Imported upstream baseline",
+                    "protocol": 22,
+                    "endpoint_generation": 1,
+                    "assets": upstream_assets,
+                    "sha256": {
+                        target: "9" * 64 for target in upstream_assets
+                    },
+                }
+            },
+        }
+
+        result = self._run_installer(manifest_data=baseline)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no fork stable release is published yet", result.stderr)
+        self.assertIn("HERDR_CHANNEL=preview", result.stderr)
+        self.assertNotIn("releases/download", self._curl_log_text())
+        self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+    def test_stable_rejects_missing_or_wrong_channel_marker(self) -> None:
+        self.install_dir.mkdir()
+        installed = self.install_dir / "herdr"
+        installed.write_bytes(b"existing-herdr\n")
+
+        missing = self._stable_manifest(self.expected_sha256)
+        missing.pop("channel")
+        result = self._run_installer(manifest_data=missing)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no fork stable release is published yet", result.stderr)
+        self.assertIn("--channel preview", result.stderr)
+        self.assertNotIn("releases/download", self._curl_log_text())
+        self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+        for channel in ("preview", "nightly"):
+            with self.subTest(channel=channel):
+                wrong = self._stable_manifest(self.expected_sha256)
+                wrong["channel"] = channel
+                result = self._run_installer(manifest_data=wrong)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("does not match selected channel", result.stderr)
+                self.assertNotIn("releases/download", self._curl_log_text())
+                self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+    def test_rejects_non_fork_or_mismatched_asset_urls(self) -> None:
+        self.install_dir.mkdir()
+        installed = self.install_dir / "herdr"
+        installed.write_bytes(b"existing-herdr\n")
+        stable_tag = f"v{STABLE_VERSION}"
+        preview_tag = f"preview-{PREVIEW_BUILD_ID}"
+        stable_bad_urls = {
+            "upstream": f"https://github.com/herdrdev/herdr/releases/download/{stable_tag}/herdr-linux-x86_64",
+            "other-repo": f"https://github.com/other/herdr/releases/download/{stable_tag}/herdr-linux-x86_64",
+            "other-host": f"https://example.invalid/herdr/releases/download/{stable_tag}/herdr-linux-x86_64",
+            "wrong-tag": fork_asset_url("v9.9.8", "linux-x86_64"),
+            "wrong-name": f"{FORK_RELEASE_BASE}/{stable_tag}/herdr-linux-aarch64",
+        }
+        for name, url in stable_bad_urls.items():
+            with self.subTest(channel="stable", case=name):
+                manifest = self._stable_manifest(self.expected_sha256)
+                manifest["assets"]["linux-x86_64"] = url
+                result = self._run_installer(manifest_data=manifest)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("must be a fork release URL", result.stderr)
+                self.assertNotIn("releases/download", self._curl_log_text())
+                self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+        preview_bad_urls = {
+            "upstream": f"https://github.com/herdrdev/herdr/releases/download/{preview_tag}/herdr-linux-x86_64",
+            "other-repo": f"https://github.com/other/herdr/releases/download/{preview_tag}/herdr-linux-x86_64",
+            "other-host": f"https://example.invalid/preview/herdr-linux-x86_64",
+            "wrong-tag": fork_asset_url(stable_tag, "linux-x86_64"),
+            "wrong-name": f"{FORK_RELEASE_BASE}/{preview_tag}/herdr-termux-aarch64",
+        }
+        for name, url in preview_bad_urls.items():
+            with self.subTest(channel="preview", case=name):
+                manifest = self._preview_manifest(self.expected_sha256)
+                manifest["assets"]["linux-x86_64"]["url"] = url
+                result = self._run_installer(
+                    manifest_data=manifest,
+                    extra_env={"HERDR_CHANNEL": "preview"},
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("must be a fork release URL", result.stderr)
+                self.assertNotIn("releases/download", self._curl_log_text())
+                self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+    def test_rejects_unsupported_target_outside_fork_asset_profile(self) -> None:
+        result = self._run_installer(
+            self.expected_sha256,
+            extra_env={"FAKE_UNAME_S": "Darwin"},
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported release target: macos-x86_64", result.stderr)
+        self.assertFalse((self.root / "curl-called").exists())
 
     def test_parser_reads_only_top_level_assets_not_builds(self) -> None:
         preview = self._preview_manifest(self.expected_sha256)
@@ -538,7 +681,10 @@ echo "SHA256(stdin)= $hash"
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("detected termux/aarch64", result.stdout)
-        self.assertIn("https://example.invalid/herdr-termux-aarch64", self._curl_log_text())
+        self.assertIn(
+            fork_asset_url(f"v{STABLE_VERSION}", "termux-aarch64"),
+            self._curl_log_text(),
+        )
         self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
 
     def test_android_termux_preview_installs_aarch64_preview_binary(self) -> None:
@@ -555,7 +701,9 @@ echo "SHA256(stdin)= $hash"
         self.assertIn("detected termux/aarch64", result.stdout)
         log = self._curl_log_text()
         self.assertIn(PREVIEW_MANIFEST_URL, log)
-        self.assertIn("https://example.invalid/preview/herdr-termux-aarch64", log)
+        self.assertIn(
+            fork_asset_url(f"preview-{PREVIEW_BUILD_ID}", "termux-aarch64"), log
+        )
         self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
 
     def test_android_termux_requires_manifest_asset(self) -> None:

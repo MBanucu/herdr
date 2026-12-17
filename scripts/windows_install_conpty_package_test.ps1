@@ -119,13 +119,25 @@ $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopba
 $listener.Start()
 $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
 $listener.Stop()
+$previewLocalArgs = @{
+    LocalPackagePath = $archive
+    LocalPackageFormat = "zip"
+    LocalPackageIdentity = "0.0.0-preview.installer-test"
+    LocalPackageSha256 = $hash
+}
+$stableLocalArgs = @{
+    LocalPackagePath = $archive
+    LocalPackageFormat = "zip"
+    LocalPackageIdentity = "0.0.1"
+    LocalPackageSha256 = $hash
+}
 $previewManifest = @{
     channel = "preview"
     base_version = "0.0.0"
     build_id = "installer-test"
     assets = @{
         "windows-x86_64" = @{
-            url = "http://127.0.0.1:$port/herdr-windows-x86_64.zip"
+            url = "https://github.com/MBanucu/herdr/releases/download/preview-installer-test/herdr-windows-x86_64.zip"
             sha256 = $hash
             format = "zip"
         }
@@ -137,8 +149,9 @@ $legacyStableManifest = @{
 } | ConvertTo-Json -Depth 5
 $stableManifest = @{
     version = "0.0.1"
+    channel = "stable"
     assets = @{
-        "windows-x86_64" = "http://127.0.0.1:$port/herdr-windows-x86_64.zip"
+        "windows-x86_64" = "https://github.com/MBanucu/herdr/releases/download/v0.0.1/herdr-windows-x86_64.zip"
     }
     sha256 = @{
         "windows-x86_64" = $hash
@@ -200,7 +213,10 @@ try {
     $env:HERDR_INSTALLER_URL = "http://127.0.0.1:$port/install.ps1"
     $env:Path = $oldProcessPath
     & $bootstrapPath `
-        -ManifestUrl $stableManifestUrl `
+        -LocalPackagePath $archive `
+        -LocalPackageFormat "zip" `
+        -LocalPackageIdentity "0.0.1" `
+        -LocalPackageSha256 $hash `
         -InstallDir $freshStableBin
     if ($LASTEXITCODE -ne 0) {
         throw "CMD bootstrap failed with exit code $LASTEXITCODE"
@@ -223,13 +239,13 @@ try {
             -InstallDir $installDir `
             -ExpectedBuildId "installer-test"
     } catch {
-        if ($_.Exception.Message -notlike "Release manifest does not include a binary for windows-x86_64.*") {
+        if ($_.Exception.Message -notlike "No fork stable release is published yet*") {
             throw
         }
         $legacyFallbackRejected = $true
     }
     if (-not $legacyFallbackRejected) {
-        throw "installer silently switched channels when the stable manifest lacked a Windows asset"
+        throw "installer accepted a stable manifest without the stable channel marker"
     }
     $previewReleases = Join-Path $herdrHome "packages\standalone\releases"
     if (Test-Path -LiteralPath $previewReleases -PathType Container) {
@@ -256,8 +272,132 @@ try {
         throw "installer accepted a manifest whose channel did not match the selected channel"
     }
 
+    $validationCases = @(
+        @{
+            Label = "stable-missing-channel"
+            Selected = "stable"
+            Expected = "No fork stable release is published yet*"
+            Manifest = @{
+                version = "0.0.1"
+                assets = @{
+                    "windows-x86_64" = "https://github.com/MBanucu/herdr/releases/download/v0.0.1/herdr-windows-x86_64.zip"
+                }
+                sha256 = @{ "windows-x86_64" = $hash }
+            }
+        }
+        @{
+            Label = "stable-wrong-channel"
+            Selected = "stable"
+            Expected = "Release manifest channel*does not match selected channel*"
+            Manifest = @{
+                version = "0.0.1"
+                channel = "preview"
+                assets = @{
+                    "windows-x86_64" = "https://github.com/MBanucu/herdr/releases/download/v0.0.1/herdr-windows-x86_64.zip"
+                }
+                sha256 = @{ "windows-x86_64" = $hash }
+            }
+        }
+        @{
+            Label = "stable-upstream-origin"
+            Selected = "stable"
+            Expected = "Release manifest asset URL* must be a fork release URL*"
+            Manifest = @{
+                version = "0.0.1"
+                channel = "stable"
+                assets = @{
+                    "windows-x86_64" = "https://github.com/herdrdev/herdr/releases/download/v0.0.1/herdr-windows-x86_64.zip"
+                }
+                sha256 = @{ "windows-x86_64" = $hash }
+            }
+        }
+        @{
+            Label = "stable-wrong-tag"
+            Selected = "stable"
+            Expected = "Release manifest asset URL* must be a fork release URL*"
+            Manifest = @{
+                version = "0.0.1"
+                channel = "stable"
+                assets = @{
+                    "windows-x86_64" = "https://github.com/MBanucu/herdr/releases/download/v0.0.0/herdr-windows-x86_64.zip"
+                }
+                sha256 = @{ "windows-x86_64" = $hash }
+            }
+        }
+        @{
+            Label = "preview-wrong-repo"
+            Selected = "preview"
+            Expected = "Release manifest asset URL* must be a fork release URL*"
+            Manifest = @{
+                channel = "preview"
+                base_version = "0.0.0"
+                build_id = "installer-test"
+                assets = @{
+                    "windows-x86_64" = @{
+                        url = "https://github.com/other/herdr/releases/download/preview-installer-test/herdr-windows-x86_64.zip"
+                        sha256 = $hash
+                        format = "zip"
+                    }
+                }
+            }
+        }
+        @{
+            Label = "preview-wrong-tag"
+            Selected = "preview"
+            Expected = "Release manifest asset URL* must be a fork release URL*"
+            Manifest = @{
+                channel = "preview"
+                base_version = "0.0.0"
+                build_id = "installer-test"
+                assets = @{
+                    "windows-x86_64" = @{
+                        url = "https://github.com/MBanucu/herdr/releases/download/v0.0.0/herdr-windows-x86_64.zip"
+                        sha256 = $hash
+                        format = "zip"
+                    }
+                }
+            }
+        }
+        @{
+            Label = "preview-wrong-name"
+            Selected = "preview"
+            Expected = "Release manifest asset URL* must be a fork release URL*"
+            Manifest = @{
+                channel = "preview"
+                base_version = "0.0.0"
+                build_id = "installer-test"
+                assets = @{
+                    "windows-x86_64" = @{
+                        url = "https://github.com/MBanucu/herdr/releases/download/preview-installer-test/herdr-linux-x86_64"
+                        sha256 = $hash
+                        format = "zip"
+                    }
+                }
+            }
+        }
+    )
+    foreach ($case in $validationCases) {
+        $casePath = Join-Path $webRoot ("invalid-" + $case.Label + ".json")
+        $case.Manifest | ConvertTo-Json -Depth 5 | Out-File -LiteralPath $casePath -Encoding utf8
+        $caseRejected = $false
+        try {
+            & $installerPath `
+                -Channel $case.Selected `
+                -ManifestUrl "http://127.0.0.1:$port/invalid-$($case.Label).json" `
+                -InstallDir $installDir
+        } catch {
+            if ($_.Exception.Message -notlike $case.Expected) {
+                throw
+            }
+            $caseRejected = $true
+        }
+        if (-not $caseRejected) {
+            throw "installer accepted invalid manifest case $($case.Label)"
+        }
+    }
+
     # Keep the existing positional web-installer contract, including Retain in slot five.
-    & $installerPath "preview" $previewManifestUrl $installDir "installer-test" 3
+    & $installerPath "preview" $previewManifestUrl $installDir "installer-test" 3 $archive "zip" "0.0.0-preview.installer-test" $hash
 
     $localInstallDir = Join-Path $root "local-bin"
     $env:HERDR_HOME = Join-Path $root "local-home"
@@ -375,13 +515,13 @@ try {
             -InstallDir $installDir `
             -ExpectedBuildId "installer-test"
     } catch {
-        if ($_.Exception.Message -notmatch "(?i)(404|not found)") {
+        if ($_.Exception.Message -notlike "Release manifest asset URL* must be a fork release URL*") {
             throw
         }
         $downloadFailed = $true
     }
     if (-not $downloadFailed) {
-        throw "installer repair unexpectedly accepted a missing archive"
+        throw "installer repair unexpectedly accepted a non-fork archive URL"
     }
     if (-not (Test-Path -LiteralPath (Join-Path $releaseDir.FullName "herdr.exe") -PathType Leaf)) {
         throw "failed repair removed the existing release"
@@ -424,9 +564,8 @@ try {
     try {
         & $installerPath `
             -Channel preview `
-            -ManifestUrl $previewManifestUrl `
             -InstallDir $installDir `
-            -ExpectedBuildId "installer-test"
+            @previewLocalArgs
         if (-not $transientLockState.Acquired) {
             throw "installer did not acquire the transient staged-file lock"
         }
@@ -465,9 +604,8 @@ try {
         try {
             & $installerPath `
                 -Channel preview `
-                -ManifestUrl $previewManifestUrl `
                 -InstallDir $installDir `
-                -ExpectedBuildId "installer-test"
+                @previewLocalArgs
         } catch {
             $swapFailed = $true
         }
@@ -497,9 +635,8 @@ try {
 
     & "$PSScriptRoot\..\distribution\install.ps1" `
         -Channel preview `
-        -ManifestUrl $previewManifestUrl `
         -InstallDir $installDir `
-        -ExpectedBuildId "installer-test"
+        @previewLocalArgs
     if (-not (Test-Path -LiteralPath (Join-Path $installDir "conpty\conpty.dll") -PathType Leaf)) {
         throw "installer did not repair an incomplete release"
     }
@@ -510,9 +647,8 @@ try {
     New-Item -ItemType Junction -Path $x64HostDir -Target $junctionTarget | Out-Null
     & "$PSScriptRoot\..\distribution\install.ps1" `
         -Channel preview `
-        -ManifestUrl $previewManifestUrl `
         -InstallDir $installDir `
-        -ExpectedBuildId "installer-test"
+        @previewLocalArgs
     $repairedHostDir = Get-Item -LiteralPath (Join-Path $installDir "conpty\x64") -Force
     if ($repairedHostDir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         throw "installer accepted a reparse-point ConPTY directory"
@@ -552,6 +688,11 @@ try {
     $env:Path = $pathBeforeStable
 
     $stableManifest | Out-File -LiteralPath $stableManifestPath -Encoding utf8
+    & "$PSScriptRoot\..\distribution\install.ps1" `
+        -Channel stable `
+        -InstallDir $installDir `
+        -Retain 1 `
+        @stableLocalArgs
     & "$PSScriptRoot\..\distribution\install.ps1" `
         -Channel stable `
         -ManifestUrl $stableManifestUrl `
@@ -646,8 +787,8 @@ exit /b 1
 
     & "$PSScriptRoot\..\distribution\install.ps1" `
         -Channel stable `
-        -ManifestUrl $stableManifestUrl `
-        -InstallDir $preserveBin
+        -InstallDir $preserveBin `
+        @stableLocalArgs
     $explicitStable = Get-ChildItem -LiteralPath (Join-Path $preserveHome "packages\standalone\releases") -Directory |
         Where-Object { $_.Name.StartsWith("0.0.1-") } |
         Select-Object -First 1

@@ -259,6 +259,31 @@ function Get-ManifestAsset {
     }
 }
 
+$ForkReleaseBaseUrl = "https://github.com/MBanucu/herdr/releases/download"
+$ForkAssetNames = @{
+    "linux-x86_64" = "herdr-linux-x86_64"
+    "linux-aarch64" = "herdr-linux-aarch64"
+    "termux-aarch64" = "herdr-termux-aarch64"
+    "windows-x86_64" = "herdr-windows-x86_64.zip"
+}
+
+function Assert-ForkManifestAssetUrl {
+    param(
+        [string]$Url,
+        [string]$Target,
+        [string]$Tag
+    )
+
+    $assetName = $ForkAssetNames[$Target]
+    if ([string]::IsNullOrWhiteSpace($assetName)) {
+        throw "Release manifest target '$Target' is outside the fork asset profile."
+    }
+    $expectedUrl = "$ForkReleaseBaseUrl/$Tag/$assetName"
+    if ($Url -cne $expectedUrl) {
+        throw "Release manifest asset URL for $Target must be a fork release URL for ${Tag}: expected $expectedUrl, got $Url"
+    }
+}
+
 function Invoke-CurlDownload {
     param(
         [string]$Uri,
@@ -794,11 +819,20 @@ if ($useLocalPackage) {
     Write-Step "Fetching Herdr $Channel manifest"
     $manifest = Get-RemoteManifest -Uri $ManifestUrl
     $manifestChannelProperty = $manifest.PSObject.Properties["channel"]
-    if ($null -ne $manifestChannelProperty -and -not [string]::IsNullOrWhiteSpace([string]$manifestChannelProperty.Value)) {
-        $manifestChannel = [string]$manifestChannelProperty.Value
-        if ($manifestChannel -ne $Channel) {
-            throw "Release manifest channel '$manifestChannel' does not match selected channel '$Channel'."
+    $manifestChannel = if ($null -eq $manifestChannelProperty -or $null -eq $manifestChannelProperty.Value) {
+        ""
+    } else {
+        [string]$manifestChannelProperty.Value
+    }
+    if ($Channel -eq "stable") {
+        if ([string]::IsNullOrWhiteSpace($manifestChannel)) {
+            throw "No fork stable release is published yet: release manifest has no stable channel marker. Use -Channel preview (or HERDR_CHANNEL=preview) to install the preview channel."
         }
+        if ($manifestChannel -ne "stable") {
+            throw "Release manifest channel '$manifestChannel' does not match selected channel 'stable'."
+        }
+    } elseif (-not [string]::IsNullOrWhiteSpace($manifestChannel) -and $manifestChannel -ne "preview") {
+        throw "Release manifest channel '$manifestChannel' does not match selected channel 'preview'."
     }
     $asset = Get-ManifestAsset -Manifest $manifest -Target $target -SelectedChannel $Channel
     if (-not [string]::IsNullOrWhiteSpace($ExpectedBuildId)) {
@@ -809,6 +843,12 @@ if ($useLocalPackage) {
         }
     }
     $versionIdentity = Resolve-HerdrVersion -Manifest $manifest -SelectedChannel $Channel
+    $manifestTag = if ($Channel -eq "preview") {
+        "preview-$($manifest.build_id)"
+    } else {
+        "v$(([string]$manifest.version) -replace '^v', '')"
+    }
+    Assert-ForkManifestAssetUrl -Url $asset.Url -Target $target -Tag $manifestTag
 }
 $safeVersionIdentity = $versionIdentity -replace '[^0-9A-Za-z._-]', '-'
 $releaseName = "$safeVersionIdentity-$targetTriple"
