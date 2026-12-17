@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts.changelog import (
     ChangelogError,
@@ -11,6 +12,7 @@ from scripts.changelog import (
     build_latest_json,
     build_parser,
     canonicalize_manifest,
+    cmd_sync_latest_json,
     DEFAULT_PRODUCT_ANNOUNCEMENT_PATH,
     default_release_assets,
     ensure_current_release_assets_are_mirrored,
@@ -119,6 +121,7 @@ class ChangelogScriptTests(unittest.TestCase):
         )
 
         self.assertEqual(manifest["version"], "0.1.1")
+        self.assertEqual(manifest["channel"], "stable")
         self.assertEqual(manifest["protocol"], read_protocol_version())
         self.assertEqual(manifest["notes"], "### Fixed\n- Smoothed Claude flapping.")
         self.assertEqual(
@@ -339,6 +342,52 @@ class ChangelogScriptTests(unittest.TestCase):
             )
         finally:
             path.unlink(missing_ok=True)
+
+    def test_sync_latest_json_emits_stable_channel_and_validates(self) -> None:
+        payload = {
+            "tagName": "v0.1.2",
+            "isDraft": False,
+            "isPrerelease": False,
+            "body": "### Fixed\n- Two\n",
+            "assets": release_assets_with_digests("0.1.2"),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            manifest_path = tmp_path / "latest.json"
+            announcement_path = tmp_path / "product-announcement.json"
+            manifest_path.write_text(
+                build_latest_json(
+                    "0.1.1",
+                    "### Fixed\n- One",
+                    release_assets("0.1.1"),
+                    release_sha256(),
+                ),
+                encoding="utf-8",
+            )
+            announcement_path.write_text("null\n", encoding="utf-8")
+            args = build_parser().parse_args(
+                [
+                    "sync-latest-json",
+                    "--version",
+                    "0.1.2",
+                    "--output",
+                    str(manifest_path),
+                    "--announcement",
+                    str(announcement_path),
+                ]
+            )
+            with (
+                mock.patch("scripts.changelog.fetch_release_payload", return_value=payload),
+                mock.patch("scripts.changelog.git_status_lines", return_value=[]),
+            ):
+                self.assertEqual(cmd_sync_latest_json(args), 0)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(manifest["channel"], "stable")
+        self.assertEqual(manifest["version"], "0.1.2")
+        self.assertEqual(list(manifest["releases"]), ["0.1.2", "0.1.1"])
+        self.assertNotIn("channel", manifest["releases"]["0.1.2"])
+        validate_latest_manifest(manifest)
 
     def test_load_product_announcement_rejects_missing_file(self) -> None:
         path = Path(tempfile.gettempdir()) / "herdr-missing-product-announcement.json"

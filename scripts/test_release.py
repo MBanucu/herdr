@@ -42,6 +42,7 @@ class ReleaseTests(unittest.TestCase):
         }
         self.put("distribution/latest.json", json.dumps({
             "version": "1.0.0",
+            "channel": "stable",
             **metadata,
             "releases": {"1.0.0": metadata},
         }))

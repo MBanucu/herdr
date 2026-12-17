@@ -465,6 +465,7 @@ def validate_latest_manifest(
 
     allowed_root_keys = {
         "version",
+        "channel",
         "protocol",
         "endpoint_generation",
         "notes",
@@ -562,7 +563,13 @@ def validate_latest_manifest(
             f"stable manifest releases.{version}.announcement must match top-level announcement"
         )
 
+    if "channel" in manifest and manifest.get("channel") != "stable":
+        raise ChangelogError("stable manifest channel must be stable")
     if root_origin == "fork":
+        if manifest.get("channel") != "stable":
+            raise ChangelogError(
+                "active fork stable manifest must declare channel stable"
+            )
         if tuple(root_assets) != ASSET_TARGETS:
             raise ChangelogError("active fork stable entry must contain exactly four assets")
 
@@ -613,6 +620,7 @@ def build_latest_json(
 
     manifest: dict[str, Any] = {
         "version": normalized_version,
+        "channel": "stable",
         "protocol": protocol,
         "endpoint_generation": endpoint_generation,
         "notes": normalized_notes,

@@ -320,6 +320,59 @@ class ForkManifestInvariantTests(unittest.TestCase):
         with self.assertRaisesRegex(changelog.ChangelogError, "assets must match top-level"):
             changelog.validate_latest_manifest(manifest)
 
+    def test_stable_manifest_channel_marker_requirements(self) -> None:
+        manifest = self.build_manifest()
+        self.assertEqual(manifest["channel"], "stable")
+        changelog.validate_latest_manifest(manifest)
+
+        manifest = self.build_manifest()
+        manifest.pop("channel")
+        with self.assertRaisesRegex(
+            changelog.ChangelogError, "must declare channel stable"
+        ):
+            changelog.validate_latest_manifest(manifest)
+
+        for channel in ("preview", "", None):
+            with self.subTest(channel=channel):
+                manifest = self.build_manifest()
+                manifest["channel"] = channel
+                with self.assertRaisesRegex(
+                    changelog.ChangelogError, "channel must be stable"
+                ):
+                    changelog.validate_latest_manifest(manifest)
+
+        upstream_assets = {
+            target: (
+                f"https://github.com/herdrdev/herdr/releases/download/v0.0.9/"
+                f"{name}"
+            )
+            for target, name in changelog.UPSTREAM_EXPECTED_ASSET_NAMES.items()
+        }
+        upstream_sha256 = {target: "9" * 64 for target in upstream_assets}
+        upstream = {
+            "version": "0.0.9",
+            "protocol": 20,
+            "endpoint_generation": 1,
+            "notes": "Imported upstream release",
+            "assets": upstream_assets,
+            "sha256": upstream_sha256,
+            "releases": {
+                "0.0.9": {
+                    "notes": "Imported upstream release",
+                    "protocol": 20,
+                    "endpoint_generation": 1,
+                    "assets": upstream_assets,
+                    "sha256": upstream_sha256,
+                }
+            },
+        }
+        changelog.validate_latest_manifest(upstream)
+        upstream["channel"] = "preview"
+        with self.assertRaisesRegex(
+            changelog.ChangelogError, "channel must be stable"
+        ):
+            changelog.validate_latest_manifest(upstream)
+
     def test_stable_manifest_preserves_archive_origins_and_legacy_upstream_entries(self) -> None:
         def upstream_assets(version: str) -> dict[str, str]:
             return {
