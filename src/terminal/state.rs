@@ -310,9 +310,26 @@ impl TerminalState {
         self.program_status_fallback_agent_label = status.fallback_agent_label;
     }
 
+    pub(crate) fn declare_turn_capability(&mut self, source: &str, agent_label: &str) {
+        // First capability declaration before any Idle: the agent may still
+        // be starting up (Working = loading), even if OSC/process detection
+        // arrived first and never armed acquisition.
+        if !self.turn_events.is_capable()
+            && self.state != AgentState::Idle
+            && !self.turn_events.has_completed_turn()
+        {
+            self.agent_process_acquisition_pending = true;
+        }
+        self.turn_events.declare_capability(source, agent_label);
+    }
+
     pub(crate) fn finish_agent_process_acquisition(&mut self) -> bool {
         let reached_idle = self.agent_process_acquisition_pending && self.state == AgentState::Idle;
-        let suppress_completion = reached_idle && self.recent_agent_process_exit.is_none();
+        // Turn-capable agents report Working while starting up; their first
+        // Idle is readiness unless a turn actually completed.
+        let suppress_completion = reached_idle
+            && self.recent_agent_process_exit.is_none()
+            && !self.turn_events.has_completed_turn();
         if reached_idle {
             self.agent_process_acquisition_pending = false;
         }
@@ -803,7 +820,10 @@ impl TerminalState {
             previous_presentation,
             now,
         );
-        if fallback_state == AgentState::Working && self.state == AgentState::Working {
+        if fallback_state == AgentState::Working
+            && self.state == AgentState::Working
+            && !self.turn_events.is_capable()
+        {
             self.agent_process_acquisition_pending = false;
         }
         TerminalStateMutation {
@@ -965,7 +985,10 @@ impl TerminalState {
             previous_presentation,
             now,
         );
-        if state == AgentState::Working && self.state == AgentState::Working {
+        if state == AgentState::Working
+            && self.state == AgentState::Working
+            && !self.turn_events.is_capable()
+        {
             self.agent_process_acquisition_pending = false;
         }
         Some(TerminalStateMutation {
@@ -2349,6 +2372,24 @@ impl TerminalState {
     pub fn managed_agent_interactive_ready(&self) -> bool {
         self.managed_agent
             .is_some_and(|managed| matches!(managed.phase, ManagedAgentPhase::Active))
+            || (self.turn_events.session_ready() && self.state == AgentState::Idle)
+    }
+
+    /// Explicit `session_ready`: ready for input, not completed work.
+    /// Arms first-idle completion suppression so the derived idle emits
+    /// no Finished toast/sound or completion_seq, and activates a
+    /// matching managed launch immediately (no settle heuristic).
+    pub fn apply_session_ready(&mut self, agent_label: &str) {
+        self.agent_process_acquisition_pending = true;
+        if let Some(managed) = self.managed_agent {
+            if crate::detect::parse_agent_label(agent_label) == Some(managed.kind) {
+                self.managed_agent = Some(ManagedAgent {
+                    kind: managed.kind,
+                    phase: ManagedAgentPhase::Active,
+                });
+                self.managed_agent_launch_session = None;
+            }
+        }
     }
 
     pub fn observe_codex_prompt_ready(&mut self, ready: bool) -> Option<TerminalStateMutation> {

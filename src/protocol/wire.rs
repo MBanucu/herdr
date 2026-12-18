@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 // ---------------------------------------------------------------------------
 
 /// Current protocol version. Bumped when wire format changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 22;
+pub const PROTOCOL_VERSION: u32 = 23;
 
 /// Maximum allowed frame payload size (2 MB). Frames larger than this are
 /// rejected to prevent denial-of-service via oversized length prefixes.
@@ -1374,6 +1374,11 @@ pub struct SemanticNotification {
     pub tab_id: Option<String>,
     pub pane_id: Option<String>,
     pub position: Option<crate::config::ToastHerdrPosition>,
+    /// Idempotency key for `Finished`: the pane's completion sequence.
+    /// The same completion can be reported by more than one state plane
+    /// (e.g. OSC 7501 and the reporting API); shells dedupe on this.
+    #[serde(default)]
+    pub completion_seq: Option<u64>,
 }
 
 /// Messages sent from the server to the client over the client protocol socket.
@@ -2889,6 +2894,7 @@ mod tests {
             tab_id: Some("w1:t1".into()),
             pane_id: Some("w1:p1".into()),
             position: Some(crate::config::ToastHerdrPosition::TopRight),
+            completion_seq: None,
         });
         let encoded = bincode::serde::encode_to_vec(&msg, bincode::config::standard()).unwrap();
         let (decoded, _): (ServerMessage, _) =

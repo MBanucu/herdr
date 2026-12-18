@@ -1574,6 +1574,11 @@ impl App {
             params.agent_session_id,
             params.agent_session_path,
         );
+        if params.turn_events && report_is_newer {
+            if let Some(terminal) = self.pane_terminal_mut(ws_idx, pane_id) {
+                terminal.declare_turn_capability(&params.source, &agent_label);
+            }
+        }
         self.handle_internal_event(crate::events::AppEvent::HookStateReported {
             pane_id,
             session_ref: session_ref.clone(),
@@ -1583,13 +1588,6 @@ impl App {
             message: params.message,
             seq: params.seq,
         });
-        if params.turn_events && report_is_newer {
-            if let Some(terminal) = self.pane_terminal_mut(ws_idx, pane_id) {
-                terminal
-                    .turn_events
-                    .declare_capability(&params.source, &agent_label);
-            }
-        }
         let applied =
             report_is_newer && self.session_report_applied(ws_idx, pane_id, session_ref.as_ref());
         self.report_agent_resume(
@@ -1616,11 +1614,16 @@ impl App {
         };
         let source = params.source.trim().to_string();
         let turn_id = params.turn_id.trim().to_string();
-        if source.is_empty() || turn_id.is_empty() || turn_id.chars().count() > 128 {
+        let turn_id_ok = if params.event == TurnEventKind::SessionReady {
+            turn_id.is_empty()
+        } else {
+            !turn_id.is_empty() && turn_id.chars().count() <= 128
+        };
+        if source.is_empty() || !turn_id_ok {
             return encode_error(
                 id,
                 "invalid_turn_event",
-                "turn event requires a non-empty source and a turn_id of at most 128 characters",
+                "turn event requires a non-empty source and a turn_id of at most 128 characters (omit turn_id for session_ready)",
             );
         }
         let kind_ok = match params.event {
@@ -1668,6 +1671,9 @@ impl App {
         if !terminal.turn_events.apply(record.clone()) {
             // Stale/duplicate seq: idempotent no-op, nothing emitted.
             return encode_success(id, ResponseResult::Ok {});
+        }
+        if params.event == TurnEventKind::SessionReady {
+            terminal.apply_session_ready(&agent_label);
         }
         self.emit_event(EventEnvelope {
             event: EventKind::PaneAgentTurnEvent,

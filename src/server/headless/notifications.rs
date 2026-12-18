@@ -19,6 +19,19 @@ impl HeadlessServer {
             .unwrap_or(crate::detect::AgentState::Unknown)
     }
 
+    fn pane_completion_seq(&self, pane_id: crate::layout::PaneId) -> Option<u64> {
+        self.app.state.workspaces.iter().find_map(|ws| {
+            ws.tabs.iter().find_map(|tab| {
+                let pane = tab.panes.get(&pane_id)?;
+                self.app
+                    .state
+                    .terminals
+                    .get(&pane.attached_terminal_id)
+                    .and_then(|terminal| terminal.last_agent_completion_seq)
+            })
+        })
+    }
+
     fn forward_semantic_agent_notification(
         &mut self,
         update: &crate::app::actions::PaneStateUpdate,
@@ -104,6 +117,9 @@ impl HeadlessServer {
                 tab_id: Some(tab_id),
                 pane_id: Some(public_pane_id),
                 position: None,
+                completion_seq: (semantic_kind == protocol::SemanticNotificationKind::Finished)
+                    .then(|| self.pane_completion_seq(pane_id))
+                    .flatten(),
             },
         ))
     }
@@ -273,6 +289,7 @@ impl HeadlessServer {
                 tab_id: None,
                 pane_id: None,
                 position: params.position,
+                completion_seq: None,
             },
         ));
         if shown {
@@ -552,6 +569,7 @@ impl HeadlessServer {
                         tab_id: None,
                         pane_id: None,
                         position: None,
+                        completion_seq: None,
                     },
                 ));
 

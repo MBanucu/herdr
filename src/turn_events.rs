@@ -26,6 +26,7 @@ pub struct TurnEventTracker {
     blocked_kind: Option<TurnBlockedKind>,
     outcome: Option<TurnOutcome>,
     message: Option<String>,
+    session_ready: bool,
     last_seq_by_source: HashMap<String, u64>,
     recent: VecDeque<TurnEventRecord>,
 }
@@ -39,6 +40,7 @@ impl TurnEventTracker {
             self.blocked_kind = None;
             self.outcome = None;
             self.message = None;
+            self.session_ready = false;
         }
         self.capable_source = Some(source.to_string());
         self.capable_agent = Some(agent.to_string());
@@ -60,9 +62,18 @@ impl TurnEventTracker {
         self.last_seq_by_source
             .insert(record.source.clone(), record.seq);
         self.declare_capability(&record.source, &record.agent);
-        self.turn_id = Some(record.turn_id.clone());
         self.message = record.message.clone();
+        self.session_ready = record.event == TurnEventKind::SessionReady;
+        if record.event != TurnEventKind::SessionReady {
+            self.turn_id = Some(record.turn_id.clone());
+        }
         match record.event {
+            TurnEventKind::SessionReady => {
+                self.turn_id = None;
+                self.phase = Some(TurnPhase::Ready);
+                self.blocked_kind = None;
+                self.outcome = None;
+            }
             TurnEventKind::PromptAccepted => {
                 self.phase = Some(TurnPhase::Accepted);
                 self.blocked_kind = None;
@@ -91,10 +102,23 @@ impl TurnEventTracker {
         true
     }
 
+    pub fn is_capable(&self) -> bool {
+        self.capable_source.is_some()
+    }
+
+    pub fn session_ready(&self) -> bool {
+        self.session_ready
+    }
+
+    pub fn has_completed_turn(&self) -> bool {
+        self.phase == Some(TurnPhase::Completed)
+    }
+
     pub fn info(&self) -> Option<AgentTurnInfo> {
         let source = self.capable_source.clone()?;
         Some(AgentTurnInfo {
             capable: true,
+            session_ready: self.session_ready,
             last_seq: self.last_seq_by_source.get(&source).copied().unwrap_or(0),
             source,
             agent: self.capable_agent.clone().unwrap_or_default(),
@@ -119,7 +143,9 @@ pub(crate) fn implied_agent_state(event: TurnEventKind) -> crate::detect::AgentS
             crate::detect::AgentState::Working
         }
         TurnEventKind::TurnBlocked => crate::detect::AgentState::Blocked,
-        TurnEventKind::TurnCompleted => crate::detect::AgentState::Idle,
+        TurnEventKind::SessionReady | TurnEventKind::TurnCompleted => {
+            crate::detect::AgentState::Idle
+        }
     }
 }
 
@@ -186,6 +212,7 @@ impl TurnPromptWait {
             return None;
         }
         match record.event {
+            TurnEventKind::SessionReady => None,
             TurnEventKind::PromptAccepted => {
                 // A queued prompt for a later turn does not steal the wait
                 // once a turn is established.
@@ -309,6 +336,7 @@ impl TurnAgentWait {
             return None;
         }
         match record.event {
+            TurnEventKind::SessionReady => None,
             TurnEventKind::PromptAccepted => {
                 self.adopts(&record.turn_id);
                 None
@@ -369,7 +397,7 @@ pub(crate) fn turn_wait_already_matched(
     match phase {
         Some(TurnPhase::Accepted | TurnPhase::Running) => status == AgentStatus::Working,
         Some(TurnPhase::Blocked) => status == AgentStatus::Blocked,
-        Some(TurnPhase::Completed) | None => true,
+        Some(TurnPhase::Ready | TurnPhase::Completed) | None => true,
     }
 }
 

@@ -7310,6 +7310,7 @@ fn semantic_notifications_broadcast_only_to_client_shells() {
         tab_id: None,
         pane_id: None,
         position: None,
+        completion_seq: None,
     };
     assert!(server.send_to_client_shells(ServerMessage::SemanticNotification(event.clone())));
     for receiver in [shell_one_control, shell_two_control] {
@@ -7373,6 +7374,7 @@ fn notification_show_uses_client_shell_policy_independent_of_server_delivery() {
             tab_id: None,
             pane_id: None,
             position: Some(crate::config::ToastHerdrPosition::TopLeft),
+            completion_seq: None,
         })
     );
 }

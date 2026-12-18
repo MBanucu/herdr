@@ -262,6 +262,7 @@ pub(crate) fn default_true() -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnEventKind {
+    SessionReady,
     PromptAccepted,
     TurnStarted,
     TurnBlocked,
@@ -290,6 +291,7 @@ pub enum TurnOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnPhase {
+    Ready,
     Accepted,
     Running,
     Blocked,
@@ -318,6 +320,10 @@ pub struct TurnEventRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AgentTurnInfo {
     pub capable: bool,
+    /// Latest lifecycle event was `session_ready`: ready for input,
+    /// distinct from a completed turn.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub session_ready: bool,
     pub source: String,
     pub agent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -88,14 +88,14 @@ Agents that know their own turn lifecycle can report typed turn events, a third 
 ```bash
 herdr pane report-agent <pane_id> --source ID --agent LABEL --state idle --seq 1 --turn-events
 herdr pane report-turn-event <pane_id> --source ID --agent LABEL \
-  --event prompt_accepted|turn_started|turn_blocked|turn_resumed|turn_completed \
-  --turn-id ID --seq N \
+  --event session_ready|prompt_accepted|turn_started|turn_blocked|turn_resumed|turn_completed \
+  [--turn-id ID] --seq N \
   [--kind question|permission|auth] \
   [--outcome done|error|cancelled] \
   [--message TEXT]
 ```
 
-`--kind` is required exactly for `turn_blocked`; `--outcome` exactly for `turn_completed`. Stale or duplicate seq values are accepted but ignored. `turn_blocked` is a sub-state of an open turn; only `turn_completed` (or the initial state) means idle, and `done` remains completed-but-unseen. Turn events also keep the snapshot coherent (`prompt_accepted`/`turn_started`/`turn_resumed` imply `working`, `turn_blocked` implies `blocked`, `turn_completed` implies `idle`) under the shared seq, so a newer state report still wins. Unknown-turn `turn_blocked`/`turn_completed` events are recorded as-is, and a new `turn_started` supersedes the previous turn.
+`session_ready` (no `--turn-id`) means the agent session/input is ready — at startup or on return to the chat surface — distinct from completed work: it sets `interactive_ready`, implies `idle`, and emits no Finished toast/sound or `completion_seq`. `--turn-id` is required for every other event. `--kind` is required exactly for `turn_blocked`; `--outcome` exactly for `turn_completed`. Stale or duplicate seq values are accepted but ignored. `turn_blocked` is a sub-state of an open turn; only `turn_completed` (or the initial state) means idle, and `done` remains completed-but-unseen. Turn events also keep the snapshot coherent (`prompt_accepted`/`turn_started`/`turn_resumed` imply `working`, `turn_blocked` implies `blocked`, `turn_completed` implies `idle`) under the shared seq, so a newer state report still wins. Unknown-turn `turn_blocked`/`turn_completed` events are recorded as-is, and a new `turn_started` supersedes the previous turn.
 
 For a turn-event-capable pane, `agent prompt --wait` is exact instead of heuristic: Herdr records the last turn seq before submitting, requires `prompt_accepted` or `turn_started` with a higher seq within five seconds (otherwise `agent_prompt_stalled`, so capable agents must emit `prompt_accepted` even when busy), then settles on that turn's `turn_completed` — with `outcome` in `.result.agent.turn` — or its `turn_blocked`, with no stable-idle lag and no sensitivity to working/idle snapshot flicker. `--until` maps onto events: the default settles on blocked or completed; `--until idle`/`done` settles only on completed (any outcome); `--until blocked` settles on blocked, and a completed turn still settles rather than timing out; `--until working` alone settles when the turn starts or resumes. Standalone `agent wait` on a capable pane uses the same event mapping for the turn already open (or the next turn): it returns immediately only when the snapshot is consistent with the turn phase, otherwise it sleeps on turn events — `--until idle`/`done` settle on `turn_completed`, `--until blocked` on `turn_blocked` (a completed turn still settles), `--until working` on `turn_started`/`turn_resumed`, and the default on blocked or completed. Panes without the capability keep the heuristic wait unchanged; there is no flag day.
 

@@ -287,8 +287,8 @@ herdr pane report-agent <pane_id> \
 herdr pane report-turn-event <pane_id> \
   --source ID \
   --agent LABEL \
-  --event prompt_accepted|turn_started|turn_blocked|turn_resumed|turn_completed \
-  --turn-id ID \
+  --event session_ready|prompt_accepted|turn_started|turn_blocked|turn_resumed|turn_completed \
+  [--turn-id ID] \
   --seq N \
   [--kind question|permission|auth] \
   [--outcome done|error|cancelled] \
@@ -311,7 +311,7 @@ herdr pane release-agent <pane_id> \
 
 `report-agent-session` updates native session identity without reporting lifecycle state. `release-agent` ends that source's lifecycle authority when its agent process exits.
 
-`report-agent --turn-events` declares that the agent reports typed turn events; any valid `report-turn-event` also declares it. Turn events carry a stable `--turn-id` and a `--seq` shared monotonically with `report-agent` for the same `--source` (never reuse a seq across the two). `--kind` is required exactly for `turn_blocked` and `--outcome` exactly for `turn_completed`; stale or duplicate seq values are accepted but ignored. For capable panes, `agent prompt --wait` settles exactly on the submitted turn's `turn_completed` (outcome at `.result.agent.turn.outcome`) or `turn_blocked`, requiring `prompt_accepted`/`turn_started` within five seconds of submission; other panes keep the heuristic wait. See [Agent automation](/docs/agent-automation/) for the `--until` mapping and the `pane.agent_turn_event` subscription.
+`report-agent --turn-events` declares that the agent reports typed turn events; any valid `report-turn-event` also declares it. `session_ready` (omit `--turn-id`) reports the session/input ready for prompts, distinct from a completed turn: it sets `interactive_ready` with no Finished toast/sound or `completion_seq`. Other turn events carry a stable `--turn-id` and all share a `--seq` shared monotonically with `report-agent` for the same `--source` (never reuse a seq across the two). `--kind` is required exactly for `turn_blocked` and `--outcome` exactly for `turn_completed`; stale or duplicate seq values are accepted but ignored. For capable panes, `agent prompt --wait` settles exactly on the submitted turn's `turn_completed` (outcome at `.result.agent.turn.outcome`) or `turn_blocked`, requiring `prompt_accepted`/`turn_started` within five seconds of submission; other panes keep the heuristic wait. See [Agent automation](/docs/agent-automation/) for the `--until` mapping and the `pane.agent_turn_event` subscription.
 
 Arguments after `--` are the command Herdr runs to resume this session after a server restart. The first argument must be a plain command name on `PATH`, and no argument may contain an apostrophe.
 

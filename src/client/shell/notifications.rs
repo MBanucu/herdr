@@ -222,6 +222,7 @@ mod tests {
                 tab_id: None,
                 pane_id: None,
                 position: None,
+                completion_seq: None,
             },
             deadline: std::time::Instant::now(),
         }
@@ -269,6 +270,7 @@ mod tests {
                 tab_id: Some("tab".into()),
                 pane_id: Some("pane".into()),
                 position: None,
+                completion_seq: None,
             },
             deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
         });
@@ -321,6 +323,7 @@ mod tests {
                 tab_id: Some("tab_1".into()),
                 pane_id: Some("pane_1".into()),
                 position: None,
+                completion_seq: None,
             },
             std::time::Instant::now(),
         );
@@ -365,6 +368,7 @@ mod tests {
             tab_id: Some("background-tab".into()),
             pane_id: Some("pane_1".into()),
             position: None,
+            completion_seq: None,
         };
 
         let (effects, _) = state.receive_notification(&ClientEndpointId::Local, event, now);
@@ -427,6 +431,7 @@ mod tests {
                     tab_id: None,
                     pane_id: Some(title.into()),
                     position: None,
+                    completion_seq: None,
                 },
                 now,
             );
@@ -451,6 +456,99 @@ mod tests {
             Some("second")
         );
         assert!(state.queued_notifications.is_empty());
+    }
+
+    #[test]
+    fn duplicate_finished_completion_seq_toasts_and_sounds_once() {
+        let mut base = Config::default();
+        base.ui.toast.delivery = crate::config::ToastDelivery::Herdr;
+        let mut config = ClientShellConfig::from_config(&base);
+        config.toast_delay_seconds = 0;
+        let mut state = ClientShellState::new(config);
+        let mut snapshot = super::super::tests::snapshot();
+        snapshot.agents.push(crate::protocol::ClientShellAgent {
+            pane_id: "pane_1".into(),
+            workspace_id: "ws_1".into(),
+            tab_id: "background-tab".into(),
+            name: Some("agent".into()),
+            display_agent: None,
+            agent: Some("agent".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: crate::api::schema::AgentStatus::Working,
+            state_change_seq: 6,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused: false,
+        });
+        for workspace in &mut snapshot.workspaces {
+            workspace.focused = false;
+        }
+        for tab in &mut snapshot.tabs {
+            tab.focused = false;
+        }
+        for pane in &mut snapshot.panes {
+            pane.focused = false;
+        }
+        snapshot.focused_workspace_id = Some("other_ws".into());
+        snapshot.focused_tab_id = Some("other-tab".into());
+        snapshot.focused_pane_id = Some("other_pane".into());
+        state.set_snapshot(Box::new(snapshot.clone()));
+        snapshot.revision += 1;
+        snapshot.agents[0].agent_status = crate::api::schema::AgentStatus::Done;
+        snapshot.agents[0].state_change_seq = 7;
+        state.set_snapshot(Box::new(snapshot));
+        let finished = |completion_seq| SemanticNotification {
+            kind: SemanticNotificationKind::Finished,
+            title: "agent finished".into(),
+            body: None,
+            sound: Some(SemanticNotificationSound::Done),
+            agent: Some("agent".into()),
+            workspace_id: Some("ws_1".into()),
+            tab_id: None,
+            pane_id: Some("pane_1".into()),
+            position: None,
+            completion_seq: Some(completion_seq),
+        };
+        let now = std::time::Instant::now();
+
+        let (effects, _) = state.receive_notification(&ClientEndpointId::Local, finished(7), now);
+        assert_eq!(effects.len(), 1, "first Finished plays the done sound");
+        let deadline = state
+            .visible_notification
+            .as_ref()
+            .expect("first Finished toasts")
+            .deadline;
+
+        // Same completion reported by a second state plane (OSC + API):
+        // no second sound, and the visible toast is not cleared/re-shown.
+        let (effects, repaint) = state.receive_notification(
+            &ClientEndpointId::Local,
+            finished(7),
+            now + std::time::Duration::from_secs(1),
+        );
+        assert!(effects.is_empty());
+        assert!(!repaint);
+        assert_eq!(
+            state.visible_notification.as_ref().map(|n| n.deadline),
+            Some(deadline)
+        );
+
+        // A later completion is a new signal.
+        let (effects, _) = state.receive_notification(
+            &ClientEndpointId::Local,
+            finished(9),
+            now + std::time::Duration::from_secs(2),
+        );
+        assert_eq!(effects.len(), 1, "distinct completion sounds again");
+        assert_eq!(
+            state
+                .visible_notification
+                .as_ref()
+                .and_then(|n| n.event.completion_seq),
+            Some(9)
+        );
     }
 
     #[test]

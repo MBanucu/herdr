@@ -437,7 +437,9 @@ crate::cli::projection::cli_params! {
         pub source: String => Field::new(String::new()).input(binding::source()),
         pub agent: String => Field::new(String::new()).input(binding::text("agent", "LABEL").required()),
         pub event: TurnEventKind => Field::new(TurnEventKind::TurnStarted).input(binding::turn_event()),
-        pub turn_id: String => Field::new(String::new()).input(binding::text("turn-id", "ID").required()),
+        /// Required for turn events; omit for `session_ready`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        pub turn_id: String => Field::new(String::new()).input(binding::text("turn-id", "ID")),
         pub seq: u64 => Field::new(0).input(binding::required_seq()),
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub kind: Option<TurnBlockedKind> => Field::new(None).input(binding::turn_blocked_kind()),

@@ -22,7 +22,27 @@ fn notification_duration(kind: SemanticNotificationKind) -> std::time::Duration 
 }
 
 impl ClientShellState {
+    fn finished_already_presented(
+        &self,
+        endpoint_id: &ClientEndpointId,
+        event: &SemanticNotification,
+    ) -> bool {
+        if event.kind != SemanticNotificationKind::Finished {
+            return false;
+        }
+        let (Some(pane_id), Some(completion_seq)) =
+            (event.pane_id.as_deref(), event.completion_seq)
+        else {
+            return false;
+        };
+        self.presented_finished
+            .get(&(endpoint_id.clone(), pane_id.to_owned()))
+            .is_some_and(|presented| completion_seq <= *presented)
+    }
+
     pub(super) fn retire_endpoint_notifications(&mut self, endpoint_id: &ClientEndpointId) {
+        self.presented_finished
+            .retain(|(endpoint, _), _| endpoint != endpoint_id);
         self.pending_notifications
             .retain(|pending| &pending.endpoint_id != endpoint_id);
         self.queued_notifications
@@ -102,6 +122,9 @@ impl ClientShellState {
         event: SemanticNotification,
         now: std::time::Instant,
     ) -> (Vec<ClientShellNotificationEffect>, bool) {
+        if self.finished_already_presented(endpoint_id, &event) {
+            return (Vec::new(), false);
+        }
         let delay = if event.kind == SemanticNotificationKind::Custom {
             0
         } else {
@@ -189,6 +212,17 @@ impl ClientShellState {
                     NotificationValidation::AwaitingSnapshot | NotificationValidation::Stale => {
                         continue;
                     }
+                }
+            }
+            if self.finished_already_presented(&pending.endpoint_id, &pending.event) {
+                continue;
+            }
+            if pending.event.kind == SemanticNotificationKind::Finished {
+                if let (Some(pane_id), Some(completion_seq)) =
+                    (pending.event.pane_id.clone(), pending.event.completion_seq)
+                {
+                    self.presented_finished
+                        .insert((pending.endpoint_id.clone(), pane_id), completion_seq);
                 }
             }
             let target_active =

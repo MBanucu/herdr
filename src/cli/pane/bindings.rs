@@ -33,6 +33,7 @@ const STATES: &[Choice<PaneAgentState>] = &[
 ];
 
 pub(crate) const TURN_EVENTS: &[Choice<TurnEventKind>] = &[
+    Choice::new("session_ready", TurnEventKind::SessionReady),
     Choice::new("prompt_accepted", TurnEventKind::PromptAccepted),
     Choice::new("turn_started", TurnEventKind::TurnStarted),
     Choice::new("turn_blocked", TurnEventKind::TurnBlocked),

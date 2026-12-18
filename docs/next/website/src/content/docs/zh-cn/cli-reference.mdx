@@ -268,8 +268,8 @@ herdr pane report-agent <pane_id> \
 herdr pane report-turn-event <pane_id> \
   --source ID \
   --agent LABEL \
-  --event prompt_accepted|turn_started|turn_blocked|turn_resumed|turn_completed \
-  --turn-id ID \
+  --event session_ready|prompt_accepted|turn_started|turn_blocked|turn_resumed|turn_completed \
+  [--turn-id ID] \
   --seq N \
   [--kind question|permission|auth] \
   [--outcome done|error|cancelled] \

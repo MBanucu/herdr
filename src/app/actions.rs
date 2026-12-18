@@ -3473,6 +3473,133 @@ mod tests {
     }
 
     #[test]
+    fn turn_capable_startup_working_to_idle_is_not_completion() {
+        let mut state = app_with_workspaces(&["active", "background"]);
+        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.active = Some(0);
+        let pane_id = *state.workspaces[1].panes.keys().next().unwrap();
+        state.handle_app_event(AppEvent::AgentProcessDetected {
+            pane_id,
+            agent: Agent::Freebuff,
+            observed_at: Instant::now(),
+        });
+        let terminal_id = state.workspaces[1].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        state
+            .terminals
+            .get_mut(&terminal_id)
+            .unwrap()
+            .turn_events
+            .declare_capability("freebuff", "freebuff");
+
+        // Startup reports Working (loading) then Idle (ready) with no turn:
+        // that first Idle is readiness, not finished work.
+        let mut seq = 0;
+        let mut report = |state: &mut AppState, agent_state: AgentState| {
+            seq += 1;
+            state
+                .handle_app_event(AppEvent::HookStateReported {
+                    pane_id,
+                    source: "freebuff".into(),
+                    agent_label: "freebuff".into(),
+                    state: agent_state,
+                    message: None,
+                    seq: Some(seq),
+                    session_ref: None,
+                })
+                .pop()
+                .expect("state update")
+        };
+        report(&mut state, AgentState::Working);
+        let startup_idle = report(&mut state, AgentState::Idle);
+        assert!(startup_idle.suppress_completion);
+        assert!(state.workspaces[1].panes[&pane_id].seen);
+        assert!(state.toast.is_none());
+        assert!(state.terminals[&terminal_id]
+            .last_agent_completion_seq
+            .is_none());
+
+        // A genuine turn after readiness still finishes.
+        report(&mut state, AgentState::Working);
+        let finished = report(&mut state, AgentState::Idle);
+        assert!(!finished.suppress_completion);
+        assert!(!state.workspaces[1].panes[&pane_id].seen);
+        assert!(matches!(
+            state.toast.as_ref().map(|toast| toast.kind),
+            Some(ToastKind::Finished)
+        ));
+    }
+
+    #[test]
+    fn session_ready_is_ready_not_completion() {
+        let mut state = app_with_workspaces(&["active", "background"]);
+        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.active = Some(0);
+        let pane_id = *state.workspaces[1].panes.keys().next().unwrap();
+        state.handle_app_event(AppEvent::AgentProcessDetected {
+            pane_id,
+            agent: Agent::Freebuff,
+            observed_at: Instant::now(),
+        });
+        let terminal_id = state.workspaces[1].panes[&pane_id]
+            .attached_terminal_id
+            .clone();
+        let report = |state: &mut AppState, agent_state: AgentState, seq: u64| {
+            state
+                .handle_app_event(AppEvent::HookStateReported {
+                    pane_id,
+                    source: "freebuff".into(),
+                    agent_label: "freebuff".into(),
+                    state: agent_state,
+                    message: None,
+                    seq: Some(seq),
+                    session_ref: None,
+                })
+                .pop()
+                .expect("state update")
+        };
+        report(&mut state, AgentState::Working, 1);
+        // Explicit session_ready (as handle_pane_report_turn_event applies
+        // it) then the derived idle: ready, no Finished/completion_seq.
+        {
+            let terminal = state.terminals.get_mut(&terminal_id).unwrap();
+            assert!(terminal
+                .turn_events
+                .apply(crate::api::schema::TurnEventRecord {
+                    source: "freebuff".into(),
+                    agent: "freebuff".into(),
+                    event: crate::api::schema::TurnEventKind::SessionReady,
+                    turn_id: String::new(),
+                    seq: 2,
+                    kind: None,
+                    outcome: None,
+                    message: None,
+                },));
+            terminal.apply_session_ready("freebuff");
+        }
+        let ready_idle = report(&mut state, AgentState::Idle, 2);
+        assert!(ready_idle.suppress_completion);
+        assert!(state.toast.is_none());
+        let terminal = &state.terminals[&terminal_id];
+        assert!(terminal.last_agent_completion_seq.is_none());
+        assert!(terminal.managed_agent_interactive_ready());
+        let info = terminal.turn_events.info().unwrap();
+        assert!(info.session_ready);
+        assert_eq!(info.phase, Some(crate::api::schema::TurnPhase::Ready));
+        assert!(info.turn_id.is_none());
+
+        // Genuine work after readiness still finishes once.
+        report(&mut state, AgentState::Working, 3);
+        let finished = report(&mut state, AgentState::Idle, 4);
+        assert!(!finished.suppress_completion);
+        assert!(matches!(
+            state.toast.as_ref().map(|toast| toast.kind),
+            Some(ToastKind::Finished)
+        ));
+    }
+
+    #[test]
     fn waiting_sound_plays_even_in_active_workspace() {
         assert_eq!(
             notification_sound_for_state_change(true, AgentState::Working, AgentState::Blocked),
