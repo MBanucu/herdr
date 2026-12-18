@@ -27,15 +27,19 @@ pub fn app_dir_name() -> &'static str {
 }
 
 pub fn config_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
-        return PathBuf::from(dir).join(app_dir_name());
+    if crate::platform::app_path_policy().honors_xdg_env {
+        if let Ok(dir) = std::env::var("XDG_CONFIG_HOME") {
+            return PathBuf::from(dir).join(app_dir_name());
+        }
     }
     platform_config_dir()
 }
 
 pub fn state_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("XDG_STATE_HOME") {
-        return PathBuf::from(dir).join(app_dir_name());
+    if crate::platform::app_path_policy().honors_xdg_env {
+        if let Ok(dir) = std::env::var("XDG_STATE_HOME") {
+            return PathBuf::from(dir).join(app_dir_name());
+        }
     }
     platform_state_dir()
 }
@@ -51,19 +55,22 @@ fn platform_config_dir() -> PathBuf {
             .join("Roaming")
             .join(app_dir_name());
     }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(format!(".config/{}", app_dir_name()));
+    if crate::platform::app_path_policy().home_fallback {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(format!(".config/{}", app_dir_name()));
+        }
     }
     std::env::temp_dir().join(app_dir_name())
 }
 
 #[cfg(not(windows))]
 fn platform_config_dir() -> PathBuf {
-    if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(format!(".config/{}", app_dir_name()))
-    } else {
-        std::env::temp_dir().join(app_dir_name())
+    if crate::platform::app_path_policy().home_fallback {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(format!(".config/{}", app_dir_name()));
+        }
     }
+    std::env::temp_dir().join(app_dir_name())
 }
 
 #[cfg(windows)]
@@ -77,19 +84,22 @@ fn platform_state_dir() -> PathBuf {
             .join("Local")
             .join(app_dir_name());
     }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(format!(".local/state/{}", app_dir_name()));
+    if crate::platform::app_path_policy().home_fallback {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(format!(".local/state/{}", app_dir_name()));
+        }
     }
     std::env::temp_dir().join(format!("{}-state", app_dir_name()))
 }
 
 #[cfg(not(windows))]
 fn platform_state_dir() -> PathBuf {
-    if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(format!(".local/state/{}", app_dir_name()))
-    } else {
-        std::env::temp_dir().join(format!("{}-state", app_dir_name()))
+    if crate::platform::app_path_policy().home_fallback {
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(format!(".local/state/{}", app_dir_name()));
+        }
     }
+    std::env::temp_dir().join(format!("{}-state", app_dir_name()))
 }
 
 /// Normalize UTF-8 byte-order marks in config text.

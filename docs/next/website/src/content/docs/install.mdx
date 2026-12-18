@@ -155,6 +155,10 @@ When both servers support agent-status transfer, live handoff preserves hook-rep
 
 Live handoff does not apply to Homebrew, mise, or Nix package-manager updates. For those installs, update with the package manager, then run Herdr again to reconnect with the updated client. The compatible old server keeps running. Restart it later with `herdr server stop` or `herdr session stop <name>` only when you want server-side changes from the new release.
 
+## Android and Termux
+
+Native Termux on Android is supported on aarch64 through the MBanucu/herdr fork's Termux build (`herdr-termux-aarch64`, published on MBanucu/herdr releases). The installer detects Termux, requires `curl`, `awk`, and a SHA-256 tool, and self-update is disabled on that target; update by rerunning the installer. See [Android and Termux](/docs/android-termux/) for supported environments, install and update steps, build requirements, limitations, and verification.
+
 ## Requirements
 
 Stable-channel binaries are available for Linux, macOS, and Windows x86_64. See [Windows support](/docs/windows-beta/) for supported workflows and known limitations. Windows ARM64 runs the x86_64 build under Windows emulation.

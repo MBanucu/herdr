@@ -190,7 +190,7 @@ pub(crate) fn should_query_host_terminal_palette() -> bool {
 }
 
 fn raw_command_argv(command: &str, flag: &str) -> Vec<std::ffi::OsString> {
-    vec!["/bin/sh".into(), flag.into(), command.into()]
+    vec![super::command_shell().into(), flag.into(), command.into()]
 }
 
 pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::process::Command {
@@ -211,7 +211,11 @@ pub(crate) fn scrollback_editor_argv(path: &Path) -> std::io::Result<Vec<String>
     let command = format!(
         r#"scrollback_file={quoted_path}; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
     );
-    Ok(vec!["/bin/sh".to_string(), "-c".to_string(), command])
+    Ok(vec![
+        super::command_shell().to_string(),
+        "-c".to_string(),
+        command,
+    ])
 }
 
 pub(crate) fn interactive_shell_command(argv: &[String], shell_name: &str) -> Option<String> {
@@ -1116,6 +1120,13 @@ pub fn process_cwd(pid: u32) -> Option<PathBuf> {
         return None;
     }
     Some(PathBuf::from(OsStr::from_bytes(&vip_path[..nul])))
+}
+
+/// Open file descriptor inspection is only implemented on Linux; callers use
+/// chat-log PID scanning as the cross-platform fallback.
+#[allow(dead_code)] // Platform capability surface; no core consumer yet.
+pub fn process_open_file_paths(_pid: u32) -> Vec<PathBuf> {
+    Vec::new()
 }
 
 pub fn session_processes(child_pid: u32) -> Vec<u32> {

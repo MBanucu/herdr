@@ -155,6 +155,10 @@ herdr update --handoff
 
 ライブハンドオフは Homebrew、mise、Nix のパッケージマネージャー経由のアップデートには適用されません。それらのインストールではパッケージマネージャーで更新し、再度 Herdr を実行して更新済みクライアントで再接続します。互換性のある古いサーバーは動き続けます。新しいリリースのサーバー側変更が必要になったときだけ、`herdr server stop` または `herdr session stop <name>` で後から再起動してください。
 
+## Android と Termux
+
+Android 上のネイティブ Termux は、MBanucu/herdr フォークの Termux ビルド（MBanucu/herdr リリースで公開される `herdr-termux-aarch64`）により aarch64 でサポートされます。インストーラーは Termux を検出し、`curl`、`awk`、SHA-256 ツールを必要とし、このターゲットでは自己更新が無効です。更新はインストーラーを再実行してください。対応環境、インストールと更新の手順、ビルド要件、制限、検証については [Android と Termux](/docs/ja/android-termux/) を参照してください。
+
 ## 動作要件
 
 安定版チャンネルのバイナリは Linux、macOS、Windows x86_64 で利用できます。サポートされるワークフローと既知の制限は [Windows サポート](/ja/docs/windows-beta/)を参照してください。Windows ARM64 では x86_64 ビルドが Windows のエミュレーション上で動作します。

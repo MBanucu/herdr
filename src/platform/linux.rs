@@ -22,9 +22,13 @@ mod clipboard_tests;
 #[cfg(test)]
 mod config_file_tests;
 
+#[cfg(target_os = "linux")]
 mod shutdown;
+#[cfg(target_os = "linux")]
 pub(crate) use shutdown::monitor_host_shutdown;
+#[cfg(target_os = "linux")]
 mod power;
+#[cfg(target_os = "linux")]
 pub(crate) use power::monitor_host_power;
 
 const WSL_MARKER_ENV_VARS: &[&str] = &["WSL_DISTRO_NAME", "WSL_INTEROP"];
@@ -248,7 +252,8 @@ pub(crate) fn should_query_host_terminal_palette() -> bool {
 
 fn running_inside_wsl() -> bool {
     static RUNNING_INSIDE_WSL: OnceLock<bool> = OnceLock::new();
-    *RUNNING_INSIDE_WSL.get_or_init(detect_running_inside_wsl)
+    *RUNNING_INSIDE_WSL
+        .get_or_init(|| super::wsl_detection_enabled() && detect_running_inside_wsl())
 }
 
 fn detect_running_inside_wsl() -> bool {
@@ -294,8 +299,12 @@ fn process_detection_mode() -> ProcessDetectionMode {
     })
 }
 
+fn command_shell() -> &'static str {
+    super::command_shell()
+}
+
 fn raw_command_argv(command: &str, flag: &str) -> Vec<std::ffi::OsString> {
-    vec!["/bin/sh".into(), flag.into(), command.into()]
+    vec![command_shell().into(), flag.into(), command.into()]
 }
 
 pub(crate) fn detached_custom_command_process_platform(command: &str) -> std::process::Command {
@@ -316,7 +325,7 @@ pub(crate) fn scrollback_editor_argv(path: &std::path::Path) -> std::io::Result<
     let command = format!(
         r#"scrollback_file={quoted_path}; eval "${{EDITOR:-vi}} \"\$scrollback_file\""; status=$?; rm -f "$scrollback_file"; exit $status"#
     );
-    Ok(vec!["/bin/sh".to_string(), "-c".to_string(), command])
+    Ok(vec![command_shell().to_string(), "-c".to_string(), command])
 }
 
 pub(crate) fn interactive_shell_command(argv: &[String], shell_name: &str) -> Option<String> {
@@ -341,10 +350,16 @@ fn shell_quote(value: &str) -> String {
 
 /// Collect the foreground terminal job for a given child PID.
 pub(crate) fn available_pane_shell(child_pid: u32) -> Option<String> {
+    if !super::capabilities().process_inspection.available() {
+        return None;
+    }
     super::available_pane_shell_from_job(child_pid, foreground_job(child_pid)?)
 }
 
 pub fn foreground_job(child_pid: u32) -> Option<ForegroundJob> {
+    if !super::capabilities().process_inspection.available() {
+        return None;
+    }
     let process_group_id = foreground_process_group_id(child_pid).or_else(|| {
         (process_detection_mode() == ProcessDetectionMode::ChildGroups)
             .then(|| child_groups_foreground_process_group(child_pid))
@@ -626,6 +641,9 @@ fn live_process_group_member(process_group_id: u32, pid: u32) -> Option<ProcGrou
 }
 
 pub fn foreground_group_leader_job(process_group_id: u32) -> Option<ForegroundJob> {
+    if !super::capabilities().process_inspection.available() {
+        return None;
+    }
     let (pgrp, name, state) = process_pgrp_comm_and_state(process_group_id)?;
     if pgrp as u32 != process_group_id {
         return None;
@@ -647,6 +665,9 @@ pub fn foreground_group_leader_job(process_group_id: u32) -> Option<ForegroundJo
 }
 
 pub fn foreground_process_group_id(child_pid: u32) -> Option<u32> {
+    if !super::capabilities().process_inspection.available() {
+        return None;
+    }
     // /proc/<pid>/stat format: "pid (comm) state ppid pgrp session tty_nr tpgid ..."
     // The (comm) field can contain spaces and parens, so we find the last ')' first.
     let stat = std::fs::read_to_string(format!("/proc/{child_pid}/stat")).ok()?;
@@ -665,6 +686,9 @@ pub fn foreground_process_group_id_for_tty_fd(fd: RawFd) -> Option<u32> {
 /// Start time of `pid` in clock ticks since boot. It tells a process apart
 /// from a later one that reuses its pid.
 pub fn process_start_token(pid: u32) -> Option<u64> {
+    if !super::capabilities().process_inspection.available() {
+        return None;
+    }
     process_job_stat(pid).map(|stat| stat.start_time)
 }
 
@@ -672,6 +696,9 @@ pub fn process_start_token(pid: u32) -> Option<u64> {
 /// token, is alive in the terminal session of the pane shell `shell_pid`.
 /// A stopped or backgrounded job still counts.
 pub fn live_pane_process_group(shell_pid: u32, pid: u32, start_token: u64) -> Option<u32> {
+    if !super::capabilities().process_inspection.available() {
+        return None;
+    }
     let stat = process_job_stat(pid)?;
     let shell_session = process_job_stat(shell_pid)?.session;
     (!matches!(stat.state, 'Z' | 'X')
@@ -774,14 +801,51 @@ fn process_argv(pid: u32) -> Option<Vec<String>> {
 /// Get the current working directory of a process.
 /// Uses /proc/<pid>/cwd symlink.
 pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+    if !super::capabilities().process_inspection.available() {
+        return None;
+    }
+    process_cwd_in(std::path::Path::new("/proc"), pid)
+}
+
+fn process_cwd_in(proc_root: &std::path::Path, pid: u32) -> Option<PathBuf> {
     if pid == 0 {
         return None;
     }
-    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    std::fs::read_link(proc_root.join(pid.to_string()).join("cwd")).ok()
+}
+
+/// Best-effort list of absolute file paths referenced by a process's open
+/// descriptors. Unreadable descriptors and non-path targets are skipped.
+#[allow(dead_code)] // Platform capability surface; no core consumer yet.
+pub fn process_open_file_paths(pid: u32) -> Vec<PathBuf> {
+    if !super::capabilities()
+        .process_open_file_inspection
+        .available()
+    {
+        return Vec::new();
+    }
+    process_open_file_paths_in(std::path::Path::new("/proc"), pid)
+}
+
+fn process_open_file_paths_in(proc_root: &std::path::Path, pid: u32) -> Vec<PathBuf> {
+    if pid == 0 {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(proc_root.join(pid.to_string()).join("fd")) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+        .filter(|path| path.is_absolute())
+        .collect()
 }
 
 /// Read a Herdr agent identity hint from a process environment.
 pub fn process_agent_hint(pid: u32) -> Option<crate::detect::Agent> {
+    if !super::capabilities().process_inspection.available() {
+        return None;
+    }
     if pid == 0 {
         return None;
     }
@@ -794,12 +858,19 @@ pub fn process_agent_hint(pid: u32) -> Option<crate::detect::Agent> {
 }
 
 pub fn session_processes(child_pid: u32) -> Vec<u32> {
-    let Some(session_id) = process_session_id(child_pid) else {
+    if !super::capabilities().process_inspection.available() {
+        return Vec::new();
+    }
+    session_processes_in(std::path::Path::new("/proc"), child_pid)
+}
+
+fn session_processes_in(proc_root: &std::path::Path, child_pid: u32) -> Vec<u32> {
+    let Some(session_id) = process_session_id_in(proc_root, child_pid) else {
         return Vec::new();
     };
 
     let mut pids = Vec::new();
-    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+    for entry in std::fs::read_dir(proc_root).into_iter().flatten().flatten() {
         let file_name = entry.file_name();
         let Some(pid_str) = file_name.to_str() else {
             continue;
@@ -811,7 +882,7 @@ pub fn session_processes(child_pid: u32) -> Vec<u32> {
         let Ok(pid) = pid_str.parse::<u32>() else {
             continue;
         };
-        if process_session_id(pid) == Some(session_id) {
+        if process_session_id_in(proc_root, pid) == Some(session_id) {
             pids.push(pid);
         }
     }
@@ -1156,8 +1227,11 @@ fn read_wsl_clipboard_image_with_command(
     )
 }
 
-fn process_session_id(pid: u32) -> Option<i32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+fn process_session_id_in(proc_root: &std::path::Path, pid: u32) -> Option<i32> {
+    if pid == 0 {
+        return None;
+    }
+    let stat = std::fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
     let rest = stat.get(stat.rfind(')')? + 2..)?;
     let fields: Vec<&str> = rest.split_whitespace().collect();
     fields.get(3)?.parse().ok()
@@ -1578,6 +1652,59 @@ mod tests {
         assert_eq!(discover(), vec![200]);
         children.borrow_mut().insert((100, 100), vec![200, 201]);
         assert_eq!(discover(), vec![200, 201]);
+    }
+
+    #[test]
+    fn procfs_probes_degrade_on_empty_or_unusable_proc_roots() {
+        let root =
+            std::env::temp_dir().join(format!("herdr-procfs-degrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("123")).expect("create temp proc entry");
+        // Missing entries and regular files masquerading as procfs directories or
+        // symlinks must be skipped without panicking.
+        std::fs::write(root.join("123/fd"), b"not a directory").expect("write fd file");
+        std::fs::write(root.join("123/cwd"), b"not a symlink").expect("write cwd file");
+
+        let missing = root.join("missing");
+        assert!(process_open_file_paths_in(&missing, 123).is_empty());
+        assert_eq!(process_cwd_in(&missing, 123), None);
+        assert!(session_processes_in(&missing, 123).is_empty());
+
+        assert!(process_open_file_paths_in(&root, 123).is_empty());
+        assert_eq!(process_cwd_in(&root, 123), None);
+        assert!(session_processes_in(&root, 123).is_empty());
+        assert!(session_processes_in(&root, 0).is_empty());
+
+        assert_eq!(process_cwd_in(&root, 0), None);
+        assert!(process_open_file_paths_in(&root, 0).is_empty());
+        assert!(foreground_job(u32::MAX).is_none());
+        assert!(process_open_file_paths(u32::MAX).is_empty());
+        assert!(session_processes(u32::MAX).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn session_processes_in_reads_matching_session_from_proc_root() {
+        let root =
+            std::env::temp_dir().join(format!("herdr-procfs-session-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (pid, session) in [(100, 900), (200, 900), (300, 901)] {
+            let dir = root.join(pid.to_string());
+            std::fs::create_dir_all(&dir).expect("create fake proc pid dir");
+            std::fs::write(
+                dir.join("stat"),
+                format!("{pid} (process) S 1 100 {session} 0 100 0 0 0 0 0"),
+            )
+            .expect("write fake stat");
+        }
+        std::fs::create_dir_all(root.join("not-a-pid")).expect("create non-numeric entry");
+
+        let mut pids = session_processes_in(&root, 100);
+        pids.sort_unstable();
+        assert_eq!(pids, vec![100, 200]);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -2222,7 +2349,7 @@ mod tests {
         let path = std::path::Path::new("/tmp/herdr scrollback.txt");
         let argv = scrollback_editor_argv(path).unwrap();
 
-        assert_eq!(argv[0], "/bin/sh");
+        assert_eq!(argv[0], command_shell());
         assert_eq!(argv[1], "-c");
         assert!(argv[2].contains("EDITOR:-vi"));
         assert!(argv[2].contains("/tmp/herdr scrollback.txt"));

@@ -224,7 +224,8 @@ fn channel_set(args: &[String]) -> std::io::Result<i32> {
     );
 
     match channel_set_install_action(
-        crate::update::package_manager_channel_update_guidance_for_current_install(),
+        crate::update::package_manager_channel_update_guidance_for_current_install()
+            .or_else(crate::platform::self_update_disabled_message),
     ) {
         ChannelSetInstallAction::PrintGuidance(guidance) => {
             println!("{guidance}");
