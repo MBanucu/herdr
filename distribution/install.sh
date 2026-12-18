@@ -2,7 +2,9 @@
 set -eu
 
 BIN="herdr"
-MANIFEST_URL="https://herdr.dev/latest.json"
+MANIFEST_URL="${HERDR_MANIFEST_URL:-https://herdr.dev/latest.json}"
+# Termux builds are published by the MBanucu/herdr fork, not herdr.dev.
+TERMUX_MANIFEST_URL="https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/latest.json"
 INSTALL_DIR="${HERDR_INSTALL_DIR:-$HOME/.local/bin}"
 
 main() {
@@ -21,16 +23,27 @@ main() {
         *)      err "unsupported OS: $OS" ;;
     esac
 
-    if [ "$OS" = "Linux" ] && [ "$(uname -o 2>/dev/null || true)" = "Android" ]; then
-        err "Android/Termux is not currently supported by Herdr release binaries. SSH to a supported host instead: https://herdr.dev/docs/how-to-work/#work-from-your-phone"
-    fi
-
     ARCH="$(uname -m)"
     case "$ARCH" in
         x86_64|amd64)   arch="x86_64" ;;
         aarch64|arm64)  arch="aarch64" ;;
         *)              err "unsupported architecture: $ARCH" ;;
     esac
+
+    if [ "$OS" = "Linux" ] && [ "$(uname -o 2>/dev/null || true)" = "Android" ]; then
+        # Native Termux build (aarch64-linux-android/bionic). Other Android
+        # architectures have no published binary.
+        if [ "$arch" != "aarch64" ]; then
+            err "Android/Termux is only supported on aarch64 (detected ${ARCH})"
+        fi
+        os="termux"
+        if [ -z "${HERDR_INSTALL_DIR:-}" ] && [ -n "${PREFIX:-}" ]; then
+            INSTALL_DIR="${PREFIX}/bin"
+        fi
+        if [ -z "${HERDR_MANIFEST_URL:-}" ]; then
+            MANIFEST_URL="$TERMUX_MANIFEST_URL"
+        fi
+    fi
 
     log "detected ${os}/${arch}"
 
@@ -41,7 +54,7 @@ main() {
     # use the same manifest as `herdr update` so installs and updates agree
     # on the public latest release.
     TARGET="${os}-${arch}"
-    log "fetching latest release manifest..."
+    log "fetching latest release manifest from ${MANIFEST_URL}..."
     MANIFEST="$(curl -fsSL --retry 3 --connect-timeout 10 --max-time 20 "$MANIFEST_URL")" \
         || err "can't reach ${MANIFEST_URL}. Please try again later; herdr.dev might be down. Who let the sheeps out? baaa."
     URL="$(printf '%s\n' "$MANIFEST" | awk -v target="\"${TARGET}\"" '

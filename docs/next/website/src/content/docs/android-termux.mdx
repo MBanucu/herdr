@@ -1,0 +1,253 @@
+---
+title: Android and Termux
+description: Supported Termux environments, install and update steps, build contract, limitations, and verification for the Android aarch64 build.
+---
+
+The MBanucu/herdr fork includes a native Android build for Termux on `aarch64-linux-android`. This page covers the supported environment, installation, updates, uninstallation, build contract, known capability gaps, and a verification checklist. See [Install Herdr](/docs/install/) for other platforms.
+
+## Supported environments
+
+| Environment | Status | Notes |
+| --- | --- | --- |
+| Native Termux on Android (`aarch64-linux-android`) | Supported | Binary published on MBanucu/herdr releases. Android API 24+ with bionic, built with Android NDK r28c, Termux prefix `/data/data/com.termux/files/usr`, and Termux `HOME` with XDG overrides honored. |
+| Linux aarch64 binary in a proot distribution (for example proot-distro Debian or Ubuntu) | Not a Termux target | Uses ordinary Linux policy: `/bin/sh`, `/etc/ssh/ssh_config`, `/tmp` fallback, SSH multiplexing, and Linux update policy. It may run where Linux compatibility exists, but is outside the Termux support contract. |
+| Other Android terminal or shell environments (non-Termux terminal apps, `adb shell`, system shells) | Unsupported | The Android build assumes the Termux prefix for its default shell and does not fall back to `/system/bin/sh` in core shell selection. Explicit `default_shell` or `SHELL` overrides are best-effort only. |
+| Non-aarch64 Termux (armv7, i686, x86_64) | Unsupported | Only `herdr-termux-aarch64` is built, published, installed, and supported; the installer rejects other Termux architectures. |
+| Android GUI/AAB packaging, rooted system installs, Termux:API integration | Not a goal | Only a Termux CLI binary is shipped. |
+
+## Install on Termux
+
+### Prerequisites
+
+Use native Termux on an aarch64 Android device with Android API 24 or newer. The installer needs `curl`, `awk`, and a SHA-256 tool (`sha256sum`, `shasum`, or `openssl`). In Termux, install the prerequisites with:
+
+```bash
+pkg update
+pkg install curl gawk coreutils
+```
+
+`coreutils` provides `sha256sum`. `shasum` or `openssl` also work if you already have one. Use the MBanucu/herdr installer command below; it detects Termux and selects the Termux asset.
+
+### Install with the script
+
+The installer detects Termux when `uname -s` is `Linux` and `uname -o` is `Android`, requires `aarch64`, reads the `termux-aarch64` asset URL and SHA-256 from the MBanucu/herdr release manifest (`distribution/latest.json` on the fork's master branch), downloads and verifies the binary, and installs it to `$PREFIX/bin/herdr` by default. Run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh | sh
+```
+
+The manifest stores the asset URL at `assets.termux-aarch64` and its digest at `sha256.termux-aarch64`; the installer verifies the digest before installing. `HERDR_MANIFEST_URL` overrides the manifest location. Note that a `herdr-termux-aarch64` asset is published with MBanucu/herdr releases; until the first such release, build from source (below) or install a manually downloaded asset.
+
+On Termux the default install directory is `$PREFIX/bin`, which is already on `PATH`. To install somewhere else, set `HERDR_INSTALL_DIR`, for example:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh \
+  | HERDR_INSTALL_DIR="$HOME/.local/bin" sh
+```
+
+If that directory is not on your `PATH`, add it:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Verify the installation:
+
+```bash
+herdr --version
+```
+
+### Install a release asset manually
+
+MBanucu/herdr releases publish `herdr-termux-aarch64`. Download it from the release listed in `distribution/latest.json` and verify the SHA-256 from that manifest before running the binary:
+
+```bash
+release_url=https://github.com/MBanucu/herdr/releases/download/<release-tag>/herdr-termux-aarch64
+asset="${TMPDIR:-$PREFIX/tmp}/herdr-termux-aarch64"
+curl -fsSL -o "$asset" "$release_url"
+sha256sum "$asset"
+chmod +x "$asset"
+mv "$asset" "$PREFIX/bin/herdr"
+herdr --version
+```
+
+## Build from source
+
+The supported release build cross-compiles on Linux x86_64 with Rust `1.96.1`, the `aarch64-linux-android` target, Zig `0.16.0`, Android NDK `r28c`, and `ANDROID_API=24`. The reusable workflow `.github/workflows/termux-aarch64.yml` is the canonical build contract. The host also needs `curl`, `tar`, `xz`, and `unzip` to install the toolchains. Use a writable directory in place of `/opt` when needed:
+
+```bash
+export ANDROID_API=24
+export NDK_VERSION=r28c
+export RUST_TOOLCHAIN=1.96.1
+export ZIG_VERSION=0.16.0
+
+rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android
+
+curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz
+tar -xJf /tmp/zig.tar.xz -C /opt
+export ZIG="/opt/zig-x86_64-linux-${ZIG_VERSION}/zig"
+
+curl -fsSL "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip" -o /tmp/ndk.zip
+unzip -q /tmp/ndk.zip -d /opt
+```
+
+Configure the Android toolchain and build Herdr:
+
+```bash
+export ANDROID_NDK_HOME="/opt/android-ndk-${NDK_VERSION}"
+export NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export NDK_SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+
+export LIBGHOSTTY_VT_ANDROID_LIBC="${TMPDIR:-/tmp}/herdr-android-libc.conf"
+cat > "$LIBGHOSTTY_VT_ANDROID_LIBC" <<EOF
+include_dir=$NDK_SYSROOT/usr/include
+sys_include_dir=$NDK_SYSROOT/usr/include/aarch64-linux-android
+crt_dir=$NDK_SYSROOT/usr/lib/aarch64-linux-android/$ANDROID_API
+msvc_lib_dir=
+kernel32_lib_dir=
+gcc_dir=
+EOF
+
+export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang"
+export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang++"
+export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+export RANLIB_aarch64_linux_android="$NDK_BIN/llvm-ranlib"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+export CFLAGS_aarch64_linux_android="-march=armv8-a"
+export CXXFLAGS_aarch64_linux_android="-march=armv8-a"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C target-cpu=generic -C link-arg=-Wl,-rpath,/data/data/com.termux/files/usr/lib -C link-arg=-Wl,-z,max-page-size=16384"
+export ZIG_GLOBAL_CACHE_DIR="${TMPDIR:-/tmp}/herdr-zig-global"
+
+RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN" cargo build --release --locked --target aarch64-linux-android
+mkdir -p dist
+cp target/aarch64-linux-android/release/herdr dist/herdr
+"$NDK_BIN/llvm-strip" dist/herdr
+(cd dist && sha256sum herdr > herdr.sha256)
+```
+
+Check that the result is a bionic binary and uses 16 KiB page alignment:
+
+```bash
+readelf -d dist/herdr | grep NEEDED
+readelf -l dist/herdr | grep 'program interpreter'
+```
+
+Expected: the binary needs `libc.so` without `libc++`, `libgcc`, or `libstdc++`, and requests `/system/bin/linker64` as its program interpreter.
+
+## Update and uninstall
+
+### Update
+
+In-app `herdr update` and background update checks are disabled on the Android target. `herdr update` exits before any network or channel work with:
+
+```text
+self-update is disabled for Android/Termux builds; update with the install script or package manager
+```
+
+`herdr channel set` also prints that guidance and does not perform a self-update. Update out-of-band by rerunning the MBanucu/herdr installer with the same `HERDR_INSTALL_DIR` you used originally, if any:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh | sh
+```
+
+The installer replaces the `herdr` binary. Restart the running session to use the new binary: stop it with `herdr server stop` (or `herdr session stop <name>` for a named session), then start `herdr` again. Stopping a server ends its pane processes; the saved layout and eligible agent sessions restore on the next start.
+
+### Uninstall
+
+Stop any running Herdr server first:
+
+```bash
+herdr server stop
+herdr session stop <name>   # repeat for each named session
+```
+
+Remove the binary from the directory where you installed it, along with Herdr's configuration and state directories:
+
+```bash
+rm -f "$PREFIX/bin/herdr"   # or "$HERDR_INSTALL_DIR/herdr"
+rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/herdr"
+rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/herdr"
+```
+
+If you installed optional agent integrations, remove them with `herdr integration uninstall <agent>` before deleting the binary. Removing the configuration directory deletes sessions, logs, and snapshots; back up anything you want to keep first.
+
+## Limitations and degraded capabilities
+
+| Area | Behavior on native Termux |
+| --- | --- |
+| Self-update and background updates | Disabled. `herdr update` fails without network or channel work, and startup performs no background update check. Update with the installer or package manager. |
+| OS services and host lifecycle | No logind power or shutdown monitor, and no systemd or launchd integration. The detached server and session snapshots still work, but there is no host shutdown warning or save delay. Android/Termux process suspension, killing, and wake locks are outside Herdr's control. |
+| Process and foreground inspection | Uses the shared Linux `/proc` implementation as a best-effort capability. Same-UID procfs facts are required for process-based foreground and agent detection; if procfs is unreadable, probes degrade without panic or misattribution, and detection may be incomplete. |
+| Open-file and process metadata | `/proc/<pid>/fd`, `environ`, and `cmdline` are best-effort. Unreadable descriptors are skipped and never treated as an error. |
+| Clipboard | Degraded. It requires an external helper and otherwise no-ops; Termux has no guaranteed helper, and Termux:API integration is not provided. |
+| Shell | Default pane and command shell is `/data/data/com.termux/files/usr/bin/sh`. A configured `default_shell` or non-empty `$SHELL` takes precedence. Core shell selection has no `/system/bin/sh` fallback; portable-pty has a tracked safety fallback to Termux `bash` or `/system/bin/sh` when no shell is provided. |
+| Paths and session data | `XDG_CONFIG_HOME` and `XDG_STATE_HOME` win; otherwise `$HOME/.config/herdr` and `$HOME/.local/state/herdr`. Sessions and sockets live under the config directory, and `HERDR_CONFIG_PATH` still overrides the config file. |
+| SSH and remote bridge | Uses `/data/data/com.termux/files/usr/etc/ssh/ssh_config`. SSH multiplexing is disabled because the Termux prefix leaves too little room for OpenSSH control-socket names. `/tmp` is never used as a fallback; an overlong remote bridge path reports an error. |
+| PTY and terminal | Supported through the shared Unix PTY backend and vendored libghostty terminal. |
+
+Agents that self-report state to Herdr over its API work the same on Termux as on Linux; process-based detection remains best-effort under Android procfs restrictions.
+
+## Verification checklist
+
+These checks assume you are running native Termux and have installed Herdr. Start `herdr` once, or leave it running in another Termux session, so the server is running; CLI commands report `server_not_running` otherwise.
+
+- **Version and self-update:** Run:
+
+  ```bash
+  herdr --version
+  herdr update
+  ```
+
+  Expected: `herdr --version` prints the installed version. `herdr update` exits with status 1 and prints `self-update is disabled for Android/Termux builds; update with the install script or package manager` without network access.
+
+- **Create a test workspace:** Run:
+
+  ```bash
+  herdr workspace create --cwd "$HOME" --label termux-check --no-focus
+  ```
+
+  Expected: the JSON response includes `.result.workspace.workspace_id`, `.result.tab.tab_id`, and `.result.root_pane.pane_id`. Copy the root pane ID and use it as `<pane-id>` below. Wait for the pane prompt to appear before running the shell checks.
+
+- **Shell and PTY:** Run:
+
+  ```bash
+  herdr pane run <pane-id> 'printf "shell=%s\nSHELL=%s\nHERDR_ENV=%s\n" "$0" "$SHELL" "$HERDR_ENV"; test -t 0 && echo "stdin=pty"; stty size'
+  sleep 1
+  herdr pane read <pane-id> --source recent --lines 20 --format text
+  ```
+
+  Expected: the output shows `HERDR_ENV=1`, `stdin=pty`, non-empty rows and columns from `stty size`, and a shell path under `/data/data/com.termux/files/usr/bin/` (by default `.../bin/sh` unless `[terminal].default_shell` or `$SHELL` selects another shell).
+
+- **Paths and session storage:** Run:
+
+  ```bash
+  herdr --help | grep -E '^(Config|Logs):'
+  herdr session list --json
+  herdr pane run <pane-id> 'pwd; printf "HOME=%s\n" "$HOME"'
+  sleep 1
+  herdr pane read <pane-id> --source recent --lines 10 --format text
+  ```
+
+  Expected: `Config:` and `Logs:` point under `$HOME/.config/herdr` unless `XDG_CONFIG_HOME` is set, in which case they point under `$XDG_CONFIG_HOME/herdr`. `session list --json` includes a session with `"running": true`, a `"session_dir"` under that config directory, and a `"socket_path"` inside the session directory. The pane prints its `HOME` and the requested workspace cwd (`$HOME`).
+
+- **Process inspection:** Run:
+
+  ```bash
+  herdr pane run <pane-id> 'sleep 20'
+  sleep 1
+  herdr pane process-info --pane <pane-id>
+  ```
+
+  Expected: the JSON includes `shell_pid` and a `foreground_processes` entry for `sleep` with its PID and `cwd` when same-UID procfs is readable. If procfs is restricted, `foreground_processes` may be empty or partial; that is the documented best-effort outcome, and it must not report an unrelated process. Return the pane to its prompt with `herdr pane send-keys <pane-id> ctrl+c`.
+
+- **Restore after restart:** Stop and restart the server:
+
+  ```bash
+  herdr server stop
+  herdr
+  ```
+
+  Expected: after the client attaches, the saved layout returns and panes reopen as shells in their saved directories. Original processes do not survive the restart.
+
+When finished, close the test workspace with `herdr workspace close <workspace-id>`.

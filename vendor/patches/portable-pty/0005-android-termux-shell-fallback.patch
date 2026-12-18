@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: herdr maintainers <maintainers@herdr.dev>
+Date: Wed, 16 Dec 2026 00:00:00 +0000
+Subject: [PATCH] prefer Termux shell fallback on Android
+
+Android's passwd database points at /system/bin/sh. Keep portable-pty's
+fallback shell inside the installed Termux userland when no explicit SHELL is
+supplied. The passwd lookup and /bin/sh fallback remain unchanged on other
+Unix targets.
+
+Herdr issue: https://github.com/MBanucu/herdr/issues/70
+Vendored base: portable-pty 0.9.0
+---
+diff --git a/vendor/portable-pty/src/cmdbuilder.rs b/vendor/portable-pty/src/cmdbuilder.rs
+--- a/vendor/portable-pty/src/cmdbuilder.rs
++++ b/vendor/portable-pty/src/cmdbuilder.rs
+@@ -39,7 +39,31 @@
+     }
+ }
+
+-#[cfg(unix)]
++#[cfg(target_os = "android")]
++const TERMUX_SHELL: &str = "/data/data/com.termux/files/usr/bin/bash";
++#[cfg(target_os = "android")]
++const ANDROID_SYSTEM_SHELL: &str = "/system/bin/sh";
++
++#[cfg(target_os = "android")]
++fn android_fallback_shell(termux_shell_executable: bool) -> String {
++    if termux_shell_executable {
++        TERMUX_SHELL.into()
++    } else {
++        ANDROID_SYSTEM_SHELL.into()
++    }
++}
++
++#[cfg(target_os = "android")]
++fn get_shell() -> String {
++    // Android's password database points at the system shell. Prefer Termux's
++    // shell so new panes retain access to the installed userland. The caller
++    // already checks an explicit SHELL environment variable before this fallback.
++    let termux_shell_executable =
++        nix::unistd::access(TERMUX_SHELL, nix::unistd::AccessFlags::X_OK).is_ok();
++    android_fallback_shell(termux_shell_executable)
++}
++
++#[cfg(all(unix, not(target_os = "android")))]
+ fn get_shell() -> String {
+     use nix::unistd::{access, AccessFlags};
+     use std::ffi::CStr;
+@@ -887,6 +911,36 @@
+         assert!(!is_cwd_relative_path("/foo"));
+     }
+
++    #[cfg(target_os = "android")]
++    #[test]
++    fn android_shell_fallback_prefers_termux_bash() {
++        assert_eq!(
++            android_fallback_shell(true),
++            "/data/data/com.termux/files/usr/bin/bash"
++        );
++    }
++
++    #[cfg(target_os = "android")]
++    #[test]
++    fn android_shell_fallback_uses_system_sh_without_termux_bash() {
++        assert_eq!(android_fallback_shell(false), "/system/bin/sh");
++    }
++
++    #[cfg(target_os = "android")]
++    #[test]
++    fn android_shell_fallback_uses_detected_termux_shell() {
++        let mut cmd = CommandBuilder::new("dummy");
++        cmd.env_clear();
++        let termux_shell_executable =
++            nix::unistd::access(TERMUX_SHELL, nix::unistd::AccessFlags::X_OK).is_ok();
++        let expected = if termux_shell_executable {
++            TERMUX_SHELL
++        } else {
++            ANDROID_SYSTEM_SHELL
++        };
++        assert_eq!(cmd.get_shell(), expected);
++    }
++
+     #[test]
+     fn test_env() {
+         let mut cmd = CommandBuilder::new("dummy");

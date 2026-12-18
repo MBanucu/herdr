@@ -1,0 +1,254 @@
+---
+title: Android と Termux
+description: Android aarch64 ビルド向けの対応 Termux 環境、インストールとアップデート手順、ビルド条件、制限、動作確認。
+---
+
+Herdr は `aarch64-linux-android` 向けに、fork 管理のネイティブ Android ビルドを提供しています。このページでは対応環境、インストール、アップデート、アンインストール、ビルド条件、既知の機能差、動作確認チェックリストを説明します。他のプラットフォームについては[インストール](/ja/docs/install/)を参照してください。
+
+## 対応環境
+
+| 環境 | 状態 | 備考 |
+| --- | --- | --- |
+| Android 上のネイティブ Termux (`aarch64-linux-android`) | 対応 | fork が配布するバイナリ。Android API 24 以上の bionic、Android NDK r28c でビルドされ、Termux プレフィックス `/data/data/com.termux/files/usr` と XDG 上書きを尊重する Termux の `HOME` を使用します。 |
+| proot ディストリビューション内の Linux aarch64 バイナリ (例: proot-distro の Debian や Ubuntu) | Termux の対象外 | 通常の Linux ポリシー (`/bin/sh`、`/etc/ssh/ssh_config`、`/tmp` フォールバック、SSH 多重化、Linux の更新ポリシー) を使います。Linux 互換環境があれば動作するかもしれませんが、Termux のサポート対象外です。 |
+| その他の Android ターミナルやシェル環境 (非 Termux のターミナルアプリ、`adb shell`、システムシェル) | 非対応 | Android ビルドはデフォルトシェルに Termux プレフィックスを前提としており、コアのシェル選択に `/system/bin/sh` へのフォールバックはありません。明示的な `default_shell` や `SHELL` の上書きはベストエフォートです。 |
+| 非 aarch64 の Termux (armv7、i686、x86_64) | 非対応 | ビルド、公開、インストール、サポートの対象は `herdr-termux-aarch64` のみです。インストーラーは他の Termux アーキテクチャを拒否します。 |
+| Android GUI/AAB パッケージ、root によるシステムインストール、Termux:API 連携 | 対象外 | fork が配布するのは Termux 用 CLI バイナリのみです。 |
+
+## Termux にインストール
+
+### 前提条件
+
+Android API 24 以上の aarch64 Android 端末で、ネイティブ Termux を使用してください。インストーラーには `curl`、`awk`、および SHA-256 ツール (`sha256sum`、`shasum`、または `openssl`) が必要です。Termux では次のように前提パッケージをインストールします:
+
+```bash
+pkg update
+pkg install curl gawk coreutils
+```
+
+`coreutils` に `sha256sum` が含まれます。すでに `shasum` や `openssl` がある場合はそちらも使えます。下記の fork インストーラーは Termux を検出し、Termux 用アセットを選択します。
+
+### スクリプトでインストール
+
+インストーラーは `uname -s` が `Linux` かつ `uname -o` が `Android` の場合に Termux と判定し、`aarch64` を必須とします。fork のリリースマニフェストから `termux-aarch64` アセットの URL と SHA-256 を読み取り、バイナリをダウンロードして検証し、デフォルトでは `$PREFIX/bin/herdr` にインストールします。実行します:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh | sh
+```
+
+マニフェストではアセット URL を `assets.termux-aarch64`、ダイジェストを `sha256.termux-aarch64` に格納し、インストーラーはインストール前にダイジェストを検証します。`HERDR_MANIFEST_URL` でマニフェストの場所を上書きできます。`herdr-termux-aarch64` アセットは MBanucu/herdr リリースで公開されます。最初のリリースまでは、ソースからビルドするか、手動でダウンロードしたアセットをインストールしてください。
+
+
+Termux のデフォルトのインストール先は、すでに `PATH` に含まれる `$PREFIX/bin` です。別の場所にインストールするには `HERDR_INSTALL_DIR` を設定します。例:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh \
+  | HERDR_INSTALL_DIR="$HOME/.local/bin" sh
+```
+
+そのディレクトリが `PATH` にない場合は追加します:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+インストールを確認します:
+
+```bash
+herdr --version
+```
+
+### リリースアセットを手動でインストール
+
+MBanucu/herdr リリースは `herdr-termux-aarch64` を公開します。`distribution/latest.json` に記載されたリリースからダウンロードし、実行前にそのマニフェストの SHA-256 を検証してください:
+
+```bash
+release_url=https://github.com/MBanucu/herdr/releases/download/<release-tag>/herdr-termux-aarch64
+asset="${TMPDIR:-$PREFIX/tmp}/herdr-termux-aarch64"
+curl -fsSL -o "$asset" "$release_url"
+sha256sum "$asset"
+chmod +x "$asset"
+mv "$asset" "$PREFIX/bin/herdr"
+herdr --version
+```
+
+## ソースからビルド
+
+対応するリリースビルドは、Linux x86_64 上で Rust `1.96.1`、`aarch64-linux-android` ターゲット、Zig `0.16.0`、Android NDK `r28c`、`ANDROID_API=24` を使ってクロスコンパイルします。再利用可能なワークフロー `.github/workflows/termux-aarch64.yml` が正本のビルド条件です。ツールチェーンのインストールにはホスト側に `curl`、`tar`、`xz`、`unzip` も必要です。必要に応じて `/opt` の代わりに書き込み可能なディレクトリを使ってください:
+
+```bash
+export ANDROID_API=24
+export NDK_VERSION=r28c
+export RUST_TOOLCHAIN=1.96.1
+export ZIG_VERSION=0.16.0
+
+rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android
+
+curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz
+tar -xJf /tmp/zig.tar.xz -C /opt
+export ZIG="/opt/zig-x86_64-linux-${ZIG_VERSION}/zig"
+
+curl -fsSL "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip" -o /tmp/ndk.zip
+unzip -q /tmp/ndk.zip -d /opt
+```
+
+Android ツールチェーンを設定して Herdr をビルドします:
+
+```bash
+export ANDROID_NDK_HOME="/opt/android-ndk-${NDK_VERSION}"
+export NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export NDK_SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+
+export LIBGHOSTTY_VT_ANDROID_LIBC="${TMPDIR:-/tmp}/herdr-android-libc.conf"
+cat > "$LIBGHOSTTY_VT_ANDROID_LIBC" <<EOF
+include_dir=$NDK_SYSROOT/usr/include
+sys_include_dir=$NDK_SYSROOT/usr/include/aarch64-linux-android
+crt_dir=$NDK_SYSROOT/usr/lib/aarch64-linux-android/$ANDROID_API
+msvc_lib_dir=
+kernel32_lib_dir=
+gcc_dir=
+EOF
+
+export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang"
+export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang++"
+export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+export RANLIB_aarch64_linux_android="$NDK_BIN/llvm-ranlib"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+export CFLAGS_aarch64_linux_android="-march=armv8-a"
+export CXXFLAGS_aarch64_linux_android="-march=armv8-a"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C target-cpu=generic -C link-arg=-Wl,-rpath,/data/data/com.termux/files/usr/lib -C link-arg=-Wl,-z,max-page-size=16384"
+export ZIG_GLOBAL_CACHE_DIR="${TMPDIR:-/tmp}/herdr-zig-global"
+
+RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN" cargo build --release --locked --target aarch64-linux-android
+mkdir -p dist
+cp target/aarch64-linux-android/release/herdr dist/herdr
+"$NDK_BIN/llvm-strip" dist/herdr
+(cd dist && sha256sum herdr > herdr.sha256)
+```
+
+結果が bionic バイナリで 16 KiB ページアラインメントを使用していることを確認します:
+
+```bash
+readelf -d dist/herdr | grep NEEDED
+readelf -l dist/herdr | grep 'program interpreter'
+```
+
+期待結果: バイナリは `libc.so` を必要とし、`libc++`、`libgcc`、`libstdc++` を必要とせず、プログラムインタープリターとして `/system/bin/linker64` を要求します。
+
+## アップデートとアンインストール
+
+### アップデート
+
+Android ターゲットでは、アプリ内の `herdr update` とバックグラウンドのアップデートチェックが無効です。`herdr update` はネットワークやチャンネルの処理を行う前に終了し、次を表示します:
+
+```text
+self-update is disabled for Android/Termux builds; update with the install script or package manager
+```
+
+`herdr channel set` も同じ案内を表示し、自己アップデートを実行しません。最初に使用した場合と同じ `HERDR_INSTALL_DIR` で fork インストーラーを再実行し、別経路で更新します:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh | sh
+```
+
+インストーラーは `herdr` バイナリを置き換えます。新しいバイナリを使うには実行中のセッションを再起動します。`herdr server stop` で停止するか、名前付きセッションなら `herdr session stop <name>` で停止してから、再び `herdr` を起動します。サーバーを停止するとペインプロセスは終了しますが、保存済みレイアウトと対象エージェントのセッションは次回起動時に復元されます。
+
+### アンインストール
+
+まず実行中の Herdr サーバーを停止します:
+
+```bash
+herdr server stop
+herdr session stop <name>   # 名前付きセッションごとに実行
+```
+
+インストールしたディレクトリからバイナリを削除し、Herdr の設定・状態ディレクトリも削除します:
+
+```bash
+rm -f "$PREFIX/bin/herdr"   # または "$HERDR_INSTALL_DIR/herdr"
+rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/herdr"
+rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/herdr"
+```
+
+任意のエージェントインテグレーションをインストールした場合は、バイナリを削除する前に `herdr integration uninstall <agent>` で削除してください。設定ディレクトリを削除するとセッション、ログ、スナップショットも削除されます。必要なものは先にバックアップしてください。
+
+## 制限と機能差
+
+| 項目 | ネイティブ Termux での挙動 |
+| --- | --- |
+| 自己アップデートとバックグラウンド更新 | 無効です。`herdr update` はネットワークやチャンネル処理を行わずに失敗し、起動時のバックグラウンド更新チェックも行いません。更新はインストーラーまたはパッケージマネージャーで行います。 |
+| OS サービスとホストライフサイクル | logind の電源・シャットダウンモニターや systemd/launchd 連携はありません。デタッチドサーバーとセッションスナップショットは動作しますが、ホストシャットダウン時の警告や保存待機はありません。Android/Termux によるプロセス停止、終了、ウェイクロックは Herdr の制御外です。 |
+| プロセスとフォアグラウンド検査 | 共有 Linux の `/proc` 実装をベストエフォート機能として使用します。プロセスベースのフォアグラウンド・エージェント検出には同一 UID の procfs 情報が必要です。procfs が読めない場合、パニックや誤帰属なしでフォールバックしますが、検出が不完全になることがあります。 |
+| オープンファイルとプロセスメタデータ | `/proc/<pid>/fd`、`environ`、`cmdline` はベストエフォートです。読めないディスクリプタはスキップされ、エラーとしては扱われません。 |
+| クリップボード | 機能制限あり。外部ヘルパーが必要で、ない場合は何もしません。Termux に保証されたヘルパーはなく、Termux:API 連携も提供しません。 |
+| シェル | デフォルトのペインおよびコマンドシェルは `/data/data/com.termux/files/usr/bin/sh` です。設定済みの `default_shell` または空でない `$SHELL` が優先されます。コアのシェル選択に `/system/bin/sh` へのフォールバックはありません。portable-pty には、シェルが指定されていない場合に Termux の `bash` または `/system/bin/sh` を使う安全フォールバックが管理パッチとしてあります。 |
+| パスとセッションデータ | `XDG_CONFIG_HOME` と `XDG_STATE_HOME` が優先され、未設定なら `$HOME/.config/herdr` と `$HOME/.local/state/herdr` を使います。セッションとソケットは設定ディレクトリ配下にあり、`HERDR_CONFIG_PATH` は引き続き設定ファイルを上書きします。 |
+| SSH とリモートブリッジ | `/data/data/com.termux/files/usr/etc/ssh/ssh_config` を使用します。Termux プレフィックスでは OpenSSH の制御ソケット名に十分な余裕がないため、SSH 多重化は無効です。`/tmp` へのフォールバックは行わず、リモートブリッジのパスが長すぎる場合はエラーを報告します。 |
+| PTY とターミナル | 共有 Unix PTY バックエンドと同梱の libghostty ターミナルで対応しています。 |
+
+Herdr の API 経由で状態を自己報告するエージェントは、Termux でも Linux と同様に動作します。プロセスベースの検出は Android の procfs 制限下でベストエフォートのままです。
+
+## 動作確認チェックリスト
+
+以下の確認は、ネイティブ Termux に Herdr をインストール済みであることを前提としています。CLI コマンドが動くよう、一度 `herdr` を起動するか、別の Termux セッションで実行したままにしてください。サーバーが起動していないと `server_not_running` が返ります。
+
+- **バージョンと自己アップデート:** 次を実行します:
+
+  ```bash
+  herdr --version
+  herdr update
+  ```
+
+  期待結果: `herdr --version` がインストール済みバージョンを表示します。`herdr update` は終了ステータス 1 で終了し、ネットワークにアクセスせず `self-update is disabled for Android/Termux builds; update with the install script or package manager` を表示します。
+
+- **テストワークスペースの作成:** 次を実行します:
+
+  ```bash
+  herdr workspace create --cwd "$HOME" --label termux-check --no-focus
+  ```
+
+  期待結果: JSON レスポンスに `.result.workspace.workspace_id`、`.result.tab.tab_id`、`.result.root_pane.pane_id` が含まれます。ルートペイン ID を `<pane-id>` として以降の確認に使います。シェル確認の前にペインのプロンプトが表示されるまで待ってください。
+
+- **シェルと PTY:** 次を実行します:
+
+  ```bash
+  herdr pane run <pane-id> 'printf "shell=%s\nSHELL=%s\nHERDR_ENV=%s\n" "$0" "$SHELL" "$HERDR_ENV"; test -t 0 && echo "stdin=pty"; stty size'
+  sleep 1
+  herdr pane read <pane-id> --source recent --lines 20 --format text
+  ```
+
+  期待結果: 出力に `HERDR_ENV=1`、`stdin=pty`、`stty size` の行数と列数、および `/data/data/com.termux/files/usr/bin/` 配下のシェルパスが表示されます (デフォルトでは `.../bin/sh`。`[terminal].default_shell` や `$SHELL` が別のシェルを選んでいる場合を除く)。
+
+- **パスとセッション保存:** 次を実行します:
+
+  ```bash
+  herdr --help | grep -E '^(Config|Logs):'
+  herdr session list --json
+  herdr pane run <pane-id> 'pwd; printf "HOME=%s\n" "$HOME"'
+  sleep 1
+  herdr pane read <pane-id> --source recent --lines 10 --format text
+  ```
+
+  期待結果: `XDG_CONFIG_HOME` が設定されていなければ `Config:` と `Logs:` は `$HOME/.config/herdr` 配下を指し、設定されている場合は `$XDG_CONFIG_HOME/herdr` 配下を指します。`session list --json` には `"running": true` のセッション、設定ディレクトリ配下の `"session_dir"`、セッションディレクトリ内の `"socket_path"` が含まれます。ペインは `HOME` と要求したワークスペースの作業ディレクトリ (`$HOME`) を表示します。
+
+- **プロセス検査:** 次を実行します:
+
+  ```bash
+  herdr pane run <pane-id> 'sleep 20'
+  sleep 1
+  herdr pane process-info --pane <pane-id>
+  ```
+
+  期待結果: 同一 UID の procfs が読める場合、JSON に `shell_pid` と `sleep` の `foreground_processes` エントリ (PID と `cwd` を含む) が含まれます。procfs が制限されている場合、`foreground_processes` は空または一部のみになることがあります。これは文書化されたベストエフォートの挙動で、無関係なプロセスを報告してはいけません。`herdr pane send-keys <pane-id> ctrl+c` でペインをプロンプトに戻します。
+
+- **再起動後の復元:** サーバーを停止して再起動します:
+
+  ```bash
+  herdr server stop
+  herdr
+  ```
+
+  期待結果: クライアントがアタッチすると保存済みレイアウトが戻り、ペインは保存済みディレクトリでシェルとして開き直します。元のプロセスは再起動をまたいで残りません。
+
+確認が終わったら、`herdr workspace close <workspace-id>` でテストワークスペースを閉じます。

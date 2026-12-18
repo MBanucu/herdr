@@ -174,3 +174,53 @@ cp -r vendor/portable-pty "$TMP/portable-pty"
 printf '\n[workspace]\n' >> "$TMP/portable-pty/Cargo.toml"
 cargo test --manifest-path "$TMP/portable-pty/Cargo.toml" windows_search_path_skips_directories
 ```
+
+## 0005 prefer Termux shell on Android
+
+status: active
+
+patch: `vendor/patches/portable-pty/0005-android-termux-shell-fallback.patch`
+
+herdr issue: https://github.com/MBanucu/herdr-legacy/issues/70 (archived legacy fork)
+
+upstream discussion: none; upstream `wezterm` main still uses only the passwd
+shell lookup
+
+upstream pr: none
+
+vendored base: `portable-pty 0.9.0`
+
+local files:
+
+- `vendor/portable-pty/src/cmdbuilder.rs`
+
+reason: Android's passwd database points at the system partition shell
+(`/system/bin/sh`), not the installed Termux userland. portable-pty's
+`get_shell()` fallback injects `SHELL` into the base environment and supplies
+the default program/login shell when Herdr does not pass an explicit shell or
+executable `SHELL`. On Android, the local fallback prefers
+`/data/data/com.termux/files/usr/bin/bash` when executable and otherwise uses
+`/system/bin/sh`; the passwd lookup on other Unix targets is unchanged. Herdr's
+core pane and command shell selection still passes an explicit
+config/`$SHELL`/platform shell, so this is a safety net rather than core policy.
+
+remove when: upstream `portable-pty` provides Android-aware shell resolution
+that preserves the Termux prefix (or exposes a configurable default shell Herdr
+can set) and the local fallback can be removed without losing Termux shell
+access, or Herdr replaces this launch path.
+
+verification:
+
+```sh
+python3 -m unittest scripts.test_vendor_portable_pty
+```
+
+On Android/Termux, run the vendored shell fallback tests against a standalone
+copy of the crate (the vendored crate is a `[patch]` provider, not a workspace
+member):
+
+```sh
+cp -r vendor/portable-pty "$TMP/portable-pty"
+printf '\n[workspace]\n' >> "$TMP/portable-pty/Cargo.toml"
+cargo test --manifest-path "$TMP/portable-pty/Cargo.toml" android_shell_fallback
+```

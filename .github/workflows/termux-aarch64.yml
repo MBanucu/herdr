@@ -1,0 +1,147 @@
+name: Termux aarch64
+
+# Cross-compiles herdr for Termux/Android (aarch64-linux-android) on a normal
+# Linux runner. The Android NDK supplies bionic for both Zig's libghostty-vt
+# build and rustc's link step, so no rooted device is involved.
+#
+# Reusable builder only: manual runs upload the binary as a workflow artifact.
+# Release packaging (a herdr-termux-aarch64 asset on MBanucu/herdr releases)
+# is not wired into preview.yml/release.yml yet; see
+# docs/decisions/android-termux-platform-contract.md.
+
+on:
+  workflow_call:
+    inputs:
+      build_channel:
+        description: Build identity channel (stable or preview)
+        required: false
+        type: string
+        default: stable
+      build_id:
+        description: Preview build id included in preview version identity
+        required: false
+        type: string
+        default: ""
+      build_commit:
+        description: Source commit recorded as build identity
+        required: false
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      build_channel:
+        description: Build identity channel (stable or preview)
+        required: false
+        type: string
+        default: stable
+      build_id:
+        description: Preview build id included in preview version identity
+        required: false
+        type: string
+        default: ""
+      build_commit:
+        description: Source commit recorded as build identity
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: termux-aarch64-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ANDROID_API: 24
+  NDK_VERSION: r28c
+  RUST_TOOLCHAIN: 1.96.1
+  ZIG_VERSION: 0.16.0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      HERDR_BUILD_CHANNEL: ${{ inputs.build_channel }}
+      HERDR_BUILD_ID: ${{ inputs.build_id }}
+      HERDR_BUILD_COMMIT: ${{ inputs.build_commit }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust for aarch64-linux-android
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android
+
+      - name: Install Zig 0.16.0
+        run: |
+          curl -fsSL --retry 3 \
+            "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" \
+            -o /tmp/zig.tar.xz
+          tar -xJf /tmp/zig.tar.xz -C /opt
+          echo "ZIG=/opt/zig-x86_64-linux-${ZIG_VERSION}/zig" >> "$GITHUB_ENV"
+
+      - name: Install Android NDK
+        run: |
+          curl -fsSL --retry 3 \
+            "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip" \
+            -o /tmp/ndk.zip
+          unzip -q /tmp/ndk.zip -d /opt
+          ndk="/opt/android-ndk-${NDK_VERSION}"
+          {
+            echo "ANDROID_NDK_HOME=$ndk"
+            echo "NDK_BIN=$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+            echo "NDK_SYSROOT=$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          } >> "$GITHUB_ENV"
+
+      - name: Write Zig libc description for Android
+        run: |
+          cat > "$RUNNER_TEMP/android-libc.conf" <<EOF
+          include_dir=$NDK_SYSROOT/usr/include
+          sys_include_dir=$NDK_SYSROOT/usr/include/aarch64-linux-android
+          crt_dir=$NDK_SYSROOT/usr/lib/aarch64-linux-android/$ANDROID_API
+          msvc_lib_dir=
+          kernel32_lib_dir=
+          gcc_dir=
+          EOF
+          echo "LIBGHOSTTY_VT_ANDROID_LIBC=$RUNNER_TEMP/android-libc.conf" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          clang="$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang"
+          export CC_aarch64_linux_android="$clang"
+          export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang++"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+          export RANLIB_aarch64_linux_android="$NDK_BIN/llvm-ranlib"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang"
+          # Pin the generic ARMv8-A baseline explicitly so a toolchain default bump
+          # cannot silently raise the CPU floor (SIGILL on older devices).
+          export CFLAGS_aarch64_linux_android="-march=armv8-a"
+          export CXXFLAGS_aarch64_linux_android="-march=armv8-a"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C target-cpu=generic -C link-arg=-Wl,-rpath,/data/data/com.termux/files/usr/lib -C link-arg=-Wl,-z,max-page-size=16384"
+          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-global"
+          RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN" cargo build --release --locked --target aarch64-linux-android
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/aarch64-linux-android/release/herdr dist/herdr
+          "$NDK_BIN/llvm-strip" dist/herdr
+          (cd dist && sha256sum herdr > herdr.sha256)
+          file dist/herdr
+          ls -lh dist
+
+      - name: Check it is a bionic binary
+        run: |
+          readelf -d dist/herdr | grep NEEDED
+          readelf -d dist/herdr | grep -q 'Shared library: \[libc.so\]'
+          ! readelf -d dist/herdr | grep -q 'libc++\|libgcc\|libstdc++'
+          readelf -l dist/herdr | grep -q 'Requesting program interpreter: /system/bin/linker64'
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: herdr-aarch64-linux-android
+          path: dist/*
+          if-no-files-found: error

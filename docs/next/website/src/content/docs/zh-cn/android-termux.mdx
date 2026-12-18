@@ -1,0 +1,254 @@
+---
+title: Android 与 Termux
+description: Android aarch64 构建支持的环境、安装与更新步骤、构建条件、限制和验证方法。
+---
+
+Herdr 为 `aarch64-linux-android` 提供由 fork 维护的原生 Android 构建。本页介绍支持的运行环境、安装、更新、卸载、构建条件、已知功能差异和验证清单。其他平台请参阅[安装 Herdr](/zh-cn/docs/install/)。
+
+## 支持的环境
+
+| 环境 | 状态 | 说明 |
+| --- | --- | --- |
+| Android 上的原生 Termux（`aarch64-linux-android`） | 支持 | fork 发布的二进制文件。基于 Android API 24+ 的 bionic，使用 Android NDK r28c 构建，使用 Termux 前缀 `/data/data/com.termux/files/usr`，并尊重 XDG 覆盖设置和 Termux 的 `HOME`。 |
+| proot 发行版中的 Linux aarch64 二进制文件（例如 proot-distro 的 Debian 或 Ubuntu） | 不属于 Termux 目标 | 使用普通 Linux 策略：`/bin/sh`、`/etc/ssh/ssh_config`、`/tmp` 兜底、SSH 多路复用以及 Linux 更新策略。在 Linux 兼容环境存在时它可能可以运行，但不在 Termux 支持范围内。 |
+| 其他 Android 终端或 shell 环境（非 Termux 终端应用、`adb shell`、系统 shell） | 不支持 | Android 构建默认假定使用 Termux 前缀，核心 shell 选择不会回退到 `/system/bin/sh`。显式 `default_shell` 或 `SHELL` 覆盖仅按尽力而为处理。 |
+| 非 aarch64 的 Termux（armv7、i686、x86_64） | 不支持 | 仅构建、发布、安装并支持 `herdr-termux-aarch64`；安装器会拒绝其他 Termux 架构。 |
+| Android GUI/AAB 打包、root 系统安装、Termux:API 集成 | 非目标 | fork 仅发布 Termux CLI 二进制文件。 |
+
+## 在 Termux 上安装
+
+### 前置条件
+
+请使用 Android API 24 或更高版本、aarch64 架构 Android 设备上的原生 Termux。安装器需要 `curl`、`awk` 以及 SHA-256 工具（`sha256sum`、`shasum` 或 `openssl`）。在 Termux 中安装前置依赖：
+
+```bash
+pkg update
+pkg install curl gawk coreutils
+```
+
+`coreutils` 提供 `sha256sum`。如果已有 `shasum` 或 `openssl`，也可以使用。请使用下面的 fork 安装器命令；它会识别 Termux 并选择 Termux 产物。
+
+### 使用脚本安装
+
+当 `uname -s` 为 `Linux` 且 `uname -o` 为 `Android` 时，安装器会检测为 Termux，要求 `aarch64`，从 fork 发布清单读取 `termux-aarch64` 产物的 URL 和 SHA-256，下载并校验二进制文件，默认安装到 `$PREFIX/bin/herdr`。运行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh | sh
+```
+
+清单将产物 URL 存放在 `assets.termux-aarch64`，将摘要存放在 `sha256.termux-aarch64`；安装器会在安装前校验摘要。`HERDR_MANIFEST_URL` 可覆盖清单位置。`herdr-termux-aarch64` 产物随 MBanucu/herdr 发布提供；在首个此类发布之前，请从源码构建或安装手动下载的产物。
+
+
+在 Termux 上，默认安装目录是已在 `PATH` 中的 `$PREFIX/bin`。如需安装到其他位置，请设置 `HERDR_INSTALL_DIR`，例如：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh \
+  | HERDR_INSTALL_DIR="$HOME/.local/bin" sh
+```
+
+如果该目录不在 `PATH` 中，请加入：
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+确认安装：
+
+```bash
+herdr --version
+```
+
+### 手动安装发布产物
+
+MBanucu/herdr 发布提供 `herdr-termux-aarch64`。请从 `distribution/latest.json` 列出的发布下载，并在运行前使用该清单中的 SHA-256 进行校验：
+
+```bash
+release_url=https://github.com/MBanucu/herdr/releases/download/<release-tag>/herdr-termux-aarch64
+asset="${TMPDIR:-$PREFIX/tmp}/herdr-termux-aarch64"
+curl -fsSL -o "$asset" "$release_url"
+sha256sum "$asset"
+chmod +x "$asset"
+mv "$asset" "$PREFIX/bin/herdr"
+herdr --version
+```
+
+## 从源码构建
+
+受支持的发布构建在 Linux x86_64 上使用 Rust `1.96.1`、`aarch64-linux-android` 目标、Zig `0.16.0`、Android NDK `r28c` 和 `ANDROID_API=24` 交叉编译。可复用的 `.github/workflows/termux-aarch64.yml` 工作流是构建条件的正式来源。主机还需要 `curl`、`tar`、`xz` 和 `unzip` 来安装工具链。如有需要，可将 `/opt` 替换为可写目录：
+
+```bash
+export ANDROID_API=24
+export NDK_VERSION=r28c
+export RUST_TOOLCHAIN=1.96.1
+export ZIG_VERSION=0.16.0
+
+rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-linux-android
+
+curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" -o /tmp/zig.tar.xz
+tar -xJf /tmp/zig.tar.xz -C /opt
+export ZIG="/opt/zig-x86_64-linux-${ZIG_VERSION}/zig"
+
+curl -fsSL "https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip" -o /tmp/ndk.zip
+unzip -q /tmp/ndk.zip -d /opt
+```
+
+配置 Android 工具链并构建 Herdr：
+
+```bash
+export ANDROID_NDK_HOME="/opt/android-ndk-${NDK_VERSION}"
+export NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export NDK_SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+
+export LIBGHOSTTY_VT_ANDROID_LIBC="${TMPDIR:-/tmp}/herdr-android-libc.conf"
+cat > "$LIBGHOSTTY_VT_ANDROID_LIBC" <<EOF
+include_dir=$NDK_SYSROOT/usr/include
+sys_include_dir=$NDK_SYSROOT/usr/include/aarch64-linux-android
+crt_dir=$NDK_SYSROOT/usr/lib/aarch64-linux-android/$ANDROID_API
+msvc_lib_dir=
+kernel32_lib_dir=
+gcc_dir=
+EOF
+
+export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang"
+export CXX_aarch64_linux_android="$NDK_BIN/aarch64-linux-android${ANDROID_API}-clang++"
+export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+export RANLIB_aarch64_linux_android="$NDK_BIN/llvm-ranlib"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+export CFLAGS_aarch64_linux_android="-march=armv8-a"
+export CXXFLAGS_aarch64_linux_android="-march=armv8-a"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="-C target-cpu=generic -C link-arg=-Wl,-rpath,/data/data/com.termux/files/usr/lib -C link-arg=-Wl,-z,max-page-size=16384"
+export ZIG_GLOBAL_CACHE_DIR="${TMPDIR:-/tmp}/herdr-zig-global"
+
+RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN" cargo build --release --locked --target aarch64-linux-android
+mkdir -p dist
+cp target/aarch64-linux-android/release/herdr dist/herdr
+"$NDK_BIN/llvm-strip" dist/herdr
+(cd dist && sha256sum herdr > herdr.sha256)
+```
+
+确认结果使用 bionic 和 16 KiB 页对齐：
+
+```bash
+readelf -d dist/herdr | grep NEEDED
+readelf -l dist/herdr | grep 'program interpreter'
+```
+
+预期：二进制文件依赖 `libc.so`，不依赖 `libc++`、`libgcc` 或 `libstdc++`，并且程序解释器为 `/system/bin/linker64`。
+
+## 更新与卸载
+
+### 更新
+
+在 Android 目标上，应用内 `herdr update` 和后台更新检查已禁用。`herdr update` 会在进行任何网络或通道操作之前退出，并输出：
+
+```text
+self-update is disabled for Android/Termux builds; update with the install script or package manager
+```
+
+`herdr channel set` 也会输出同样的提示，而不会执行自更新。请使用最初安装时的同一个 `HERDR_INSTALL_DIR`（如曾指定）重新运行 fork 安装器，在应用外更新：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh | sh
+```
+
+安装器会替换 `herdr` 二进制文件。要使用新二进制文件，请重启正在运行的会话：用 `herdr server stop` 停止，命名会话使用 `herdr session stop <name>`，然后再次启动 `herdr`。停止服务器会结束窗格进程；保存的布局和符合条件的智能体会话会在下次启动时恢复。
+
+### 卸载
+
+先停止所有正在运行的 Herdr 服务器：
+
+```bash
+herdr server stop
+herdr session stop <name>   # 对每个命名会话重复执行
+```
+
+从安装目录删除二进制文件，并删除 Herdr 的配置和状态目录：
+
+```bash
+rm -f "$PREFIX/bin/herdr"   # 或 "$HERDR_INSTALL_DIR/herdr"
+rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/herdr"
+rm -rf "${XDG_STATE_HOME:-$HOME/.local/state}/herdr"
+```
+
+如果安装过可选的智能体集成，请在删除二进制文件前用 `herdr integration uninstall <agent>` 移除。删除配置目录会同时删除会话、日志和快照；请先备份需要保留的内容。
+
+## 限制与功能降级
+
+| 项目 | 原生 Termux 上的行为 |
+| --- | --- |
+| 自更新与后台更新 | 已禁用。`herdr update` 不会进行网络或通道操作即失败，启动时也不会执行后台更新检查。请通过安装器或软件包管理器更新。 |
+| 系统服务与主机生命周期 | 没有 logind 电源或关机监控，也没有 systemd 或 launchd 集成。分离服务器和会话快照仍然可用，但没有主机关机预警或保存延迟。Android/Termux 对进程的挂起、结束和唤醒锁不受 Herdr 控制。 |
+| 进程与前台检查 | 将共享的 Linux `/proc` 实现作为尽力而为能力使用。基于进程的前台和智能体检测需要同一 UID 的 procfs 信息；如果 procfs 不可读，探测会安全降级而不会崩溃或误归属，但检测可能不完整。 |
+| 打开文件与进程元数据 | `/proc/<pid>/fd`、`environ` 和 `cmdline` 均为尽力而为。不可读的描述符会被跳过，从不作为错误处理。 |
+| 剪贴板 | 降级。需要外部辅助工具，否则不执行操作；Termux 不保证存在辅助工具，也不提供 Termux:API 集成。 |
+| Shell | 默认窗格和命令 shell 为 `/data/data/com.termux/files/usr/bin/sh`。已配置的 `default_shell` 或非空 `$SHELL` 优先。核心 shell 选择没有 `/system/bin/sh` 兜底；portable-pty 在没有提供 shell 时有一个已跟踪的安全兜底，使用 Termux 的 `bash` 或 `/system/bin/sh`。 |
+| 路径与会话数据 | `XDG_CONFIG_HOME` 和 `XDG_STATE_HOME` 优先；否则使用 `$HOME/.config/herdr` 和 `$HOME/.local/state/herdr`。会话和 socket 位于配置目录下，`HERDR_CONFIG_PATH` 仍可覆盖配置文件。 |
+| SSH 与远程桥接 | 使用 `/data/data/com.termux/files/usr/etc/ssh/ssh_config`。由于 Termux 前缀留给 OpenSSH 控制 socket 名称的空间不足，SSH 多路复用已禁用。不会回退到 `/tmp`；过长的远程桥接路径会报告错误。 |
+| PTY 与终端 | 通过共享 Unix PTY 后端和内嵌 libghostty 终端支持。 |
+
+通过 Herdr API 自行上报状态的代理在 Termux 上的行为与 Linux 相同；基于进程的检测在 Android procfs 限制下仍为尽力而为。
+
+## 验证清单
+
+以下检查假定你运行原生 Termux 并已安装 Herdr。请先启动一次 `herdr`，或在另一个 Termux 会话中保持其运行，以确保服务器已启动；否则 CLI 命令会报告 `server_not_running`。
+
+- **版本与自更新：** 运行：
+
+  ```bash
+  herdr --version
+  herdr update
+  ```
+
+  预期：`herdr --version` 输出已安装版本。`herdr update` 以状态码 1 退出，并在不访问网络的情况下输出 `self-update is disabled for Android/Termux builds; update with the install script or package manager`。
+
+- **创建测试工作区：** 运行：
+
+  ```bash
+  herdr workspace create --cwd "$HOME" --label termux-check --no-focus
+  ```
+
+  预期：JSON 响应包含 `.result.workspace.workspace_id`、`.result.tab.tab_id` 和 `.result.root_pane.pane_id`。复制根窗格 ID 并在下文中作为 `<pane-id>` 使用。运行 shell 检查前，请等待窗格提示符出现。
+
+- **Shell 与 PTY：** 运行：
+
+  ```bash
+  herdr pane run <pane-id> 'printf "shell=%s\nSHELL=%s\nHERDR_ENV=%s\n" "$0" "$SHELL" "$HERDR_ENV"; test -t 0 && echo "stdin=pty"; stty size'
+  sleep 1
+  herdr pane read <pane-id> --source recent --lines 20 --format text
+  ```
+
+  预期：输出显示 `HERDR_ENV=1`、`stdin=pty`、`stty size` 返回非空行数和列数，以及位于 `/data/data/com.termux/files/usr/bin/` 下的 shell 路径（默认是 `.../bin/sh`，除非 `[terminal].default_shell` 或 `$SHELL` 选择了其他 shell）。
+
+- **路径与会话存储：** 运行：
+
+  ```bash
+  herdr --help | grep -E '^(Config|Logs):'
+  herdr session list --json
+  herdr pane run <pane-id> 'pwd; printf "HOME=%s\n" "$HOME"'
+  sleep 1
+  herdr pane read <pane-id> --source recent --lines 10 --format text
+  ```
+
+  预期：未设置 `XDG_CONFIG_HOME` 时，`Config:` 和 `Logs:` 指向 `$HOME/.config/herdr` 下；已设置时指向 `$XDG_CONFIG_HOME/herdr` 下。`session list --json` 包含 `"running": true` 的会话、位于该配置目录下的 `"session_dir"`，以及位于会话目录内的 `"socket_path"`。窗格会输出其 `HOME` 和请求的工作区工作目录（`$HOME`）。
+
+- **进程检查：** 运行：
+
+  ```bash
+  herdr pane run <pane-id> 'sleep 20'
+  sleep 1
+  herdr pane process-info --pane <pane-id>
+  ```
+
+  预期：当同一 UID 的 procfs 可读时，JSON 包含 `shell_pid` 以及 `sleep` 的 `foreground_processes` 条目（含 PID 和 `cwd`）。如果 procfs 受限，`foreground_processes` 可能为空或不完整；这是已记录的尽力而为行为，并且不应报告无关进程。运行 `herdr pane send-keys <pane-id> ctrl+c` 让窗格返回提示符。
+
+- **重启后恢复：** 停止并重启服务器：
+
+  ```bash
+  herdr server stop
+  herdr
+  ```
+
+  预期：客户端连接后，保存的布局恢复，窗格在保存的目录中作为 shell 重新打开。原进程不会跨重启保留。
+
+完成后，使用 `herdr workspace close <workspace-id>` 关闭测试工作区。

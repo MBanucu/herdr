@@ -3,6 +3,267 @@
 //! Centralizes OS-dependent behavior behind a clean boundary so core
 //! modules don't scatter `#[cfg]` branches through product logic.
 
+#[cfg(target_os = "android")]
+mod android;
+
+/// Availability of an Android-sensitive platform capability.
+///
+/// `BestEffort` callers must tolerate empty or missing facts without treating
+/// them as an error. `Disabled` callers must skip the operation entirely and
+/// use a documented fallback instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CapabilitySupport {
+    Supported,
+    // Constructed by the Android provider; non-Android providers only use
+    // Supported/Disabled.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    BestEffort,
+    Disabled,
+}
+
+impl CapabilitySupport {
+    pub(crate) const fn available(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+}
+
+/// App config/state path resolution policy supplied by the platform provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AppPathPolicy {
+    pub(crate) honors_xdg_env: bool,
+    pub(crate) home_fallback: bool,
+}
+
+/// Fallback used when neither config nor SHELL selects an interactive shell.
+#[cfg(not(windows))]
+pub(crate) const DEFAULT_PANE_SHELL: &str = {
+    #[cfg(target_os = "android")]
+    {
+        android::DEFAULT_PANE_SHELL
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        "/bin/sh"
+    }
+};
+
+/// Shell used for detached custom commands, custom-command PTYs, and the
+/// scrollback editor on the shared Unix/Linux-family implementations.
+#[cfg(not(windows))]
+pub(crate) const fn command_shell() -> &'static str {
+    #[cfg(target_os = "android")]
+    {
+        android::COMMAND_SHELL
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        "/bin/sh"
+    }
+}
+
+/// System OpenSSH configuration path for shared Unix transport policy.
+#[cfg(unix)]
+pub(crate) const fn remote_ssh_config_system_path() -> Option<&'static str> {
+    #[cfg(target_os = "android")]
+    {
+        android::SYSTEM_SSH_CONFIG
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Some("/etc/ssh/ssh_config")
+    }
+}
+
+/// Whether OpenSSH control-socket multiplexing fits the platform path limits.
+#[cfg(unix)]
+pub(crate) const fn remote_ssh_multiplexing_enabled() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        android::SSH_MULTIPLEXING
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        true
+    }
+}
+
+/// Whether SSH private config directories may fall back to `/tmp`.
+#[cfg(unix)]
+pub(crate) const fn remote_ssh_tmp_fallback_enabled() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        android::SSH_TMP_FALLBACK
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        true
+    }
+}
+
+/// Whether a remote bridge socket may fall back to `/tmp` when the private
+/// temporary directory is too long for a Unix socket path.
+#[cfg(unix)]
+pub(crate) const fn remote_bridge_tmp_fallback_enabled() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        android::REMOTE_BRIDGE_TMP_FALLBACK
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        true
+    }
+}
+
+/// Explicit message when in-app self-update is disabled on this platform.
+pub(crate) const fn self_update_disabled_message() -> Option<&'static str> {
+    #[cfg(target_os = "android")]
+    {
+        android::SELF_UPDATE_DISABLED_MESSAGE
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        None
+    }
+}
+
+/// Whether startup background update checks are enabled on this platform.
+pub(crate) const fn background_update_checks_enabled() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        android::BACKGROUND_UPDATE_CHECKS
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        true
+    }
+}
+
+/// Config and state directory path resolution policy for shared callers.
+pub(crate) const fn app_path_policy() -> AppPathPolicy {
+    #[cfg(target_os = "android")]
+    {
+        android::APP_PATHS
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        AppPathPolicy {
+            honors_xdg_env: true,
+            home_fallback: true,
+        }
+    }
+}
+
+/// Process/foreground/session inspection availability for shared callers.
+pub(crate) const fn process_inspection_capability() -> CapabilitySupport {
+    #[cfg(target_os = "android")]
+    {
+        android::PROCESS_INSPECTION
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
+            CapabilitySupport::Supported
+        } else {
+            CapabilitySupport::Disabled
+        }
+    }
+}
+
+/// Process open-file descriptor inspection availability for shared callers.
+pub(crate) const fn process_open_file_inspection_capability() -> CapabilitySupport {
+    #[cfg(target_os = "android")]
+    {
+        android::PROCESS_OPEN_FILE_INSPECTION
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if cfg!(target_os = "linux") {
+            CapabilitySupport::Supported
+        } else {
+            CapabilitySupport::Disabled
+        }
+    }
+}
+
+/// Interactive PTY launch availability for shared callers.
+pub(crate) const fn pty_capability() -> CapabilitySupport {
+    #[cfg(target_os = "android")]
+    {
+        android::PTY
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if cfg!(any(unix, windows)) {
+            CapabilitySupport::Supported
+        } else {
+            CapabilitySupport::Disabled
+        }
+    }
+}
+
+/// Host power monitor availability for shared callers.
+pub(crate) const fn host_power_monitor_capability() -> CapabilitySupport {
+    #[cfg(target_os = "android")]
+    {
+        android::HOST_POWER_MONITOR
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
+            CapabilitySupport::Supported
+        } else {
+            CapabilitySupport::Disabled
+        }
+    }
+}
+
+/// Host shutdown monitor availability for shared callers.
+pub(crate) const fn host_shutdown_monitor_capability() -> CapabilitySupport {
+    #[cfg(target_os = "android")]
+    {
+        android::HOST_SHUTDOWN_MONITOR
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            CapabilitySupport::Supported
+        } else {
+            CapabilitySupport::Disabled
+        }
+    }
+}
+
+/// Whether runtime WSL marker probing is meaningful on this target.
+pub(crate) const fn wsl_detection_enabled() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        android::WSL_DETECTION
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        true
+    }
+}
+
+pub(crate) const fn self_update_capability() -> CapabilitySupport {
+    #[cfg(target_os = "android")]
+    {
+        android::IN_APP_SELF_UPDATE
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        CapabilitySupport::Supported
+    }
+}
+
+pub(crate) const fn background_update_capability() -> CapabilitySupport {
+    if background_update_checks_enabled() {
+        CapabilitySupport::Supported
+    } else {
+        CapabilitySupport::Disabled
+    }
+}
+
 #[cfg(unix)]
 pub(crate) mod ssh_agent;
 
@@ -24,7 +285,7 @@ pub(crate) struct HostPowerMonitor {
 impl HostPowerMonitor {
     pub(crate) fn start(enabled: bool) -> Self {
         let (sender, events) = tokio::sync::mpsc::unbounded_channel();
-        let task = if enabled {
+        let task = if enabled && host_power_monitor_capability().available() {
             monitor_host_power(sender)
         } else {
             None
@@ -52,7 +313,15 @@ impl Drop for HostPowerMonitor {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+#[cfg(target_os = "android")]
+use android::{monitor_host_power, monitor_host_shutdown};
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+)))]
 fn monitor_host_power(
     _sender: tokio::sync::mpsc::UnboundedSender<HostPowerEvent>,
 ) -> Option<tokio::task::JoinHandle<()>> {
@@ -69,7 +338,10 @@ impl HostShutdownMonitor {
         intent: HostShutdownIntentCell,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let task = monitor_host_shutdown(requested, intent, wake);
+        let task = host_shutdown_monitor_capability()
+            .available()
+            .then(|| monitor_host_shutdown(requested, intent, wake))
+            .flatten();
         Self { task }
     }
 }
@@ -122,7 +394,7 @@ impl HostShutdownIntentCell {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn monitor_host_shutdown(
     _requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
     _intent: HostShutdownIntentCell,
@@ -244,7 +516,7 @@ pub(crate) fn classify_child_exit(_status: &portable_pty::ExitStatus) -> ChildEx
     ChildExitReason::Exited
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub(crate) fn launch_executable() -> std::io::Result<std::path::PathBuf> {
     std::env::current_exe()
 }
@@ -310,6 +582,12 @@ pub(crate) struct PlatformCapabilities {
     pub(crate) live_handoff: bool,
     pub(crate) direct_terminal_attach: bool,
     pub(crate) preserve_legacy_doubled_escape_input: bool,
+    pub(crate) process_inspection: CapabilitySupport,
+    pub(crate) process_open_file_inspection: CapabilitySupport,
+    pub(crate) pty: CapabilitySupport,
+    pub(crate) app_paths: AppPathPolicy,
+    pub(crate) in_app_self_update: CapabilitySupport,
+    pub(crate) background_update_checks: CapabilitySupport,
 }
 
 pub(crate) const fn capabilities() -> PlatformCapabilities {
@@ -317,6 +595,33 @@ pub(crate) const fn capabilities() -> PlatformCapabilities {
         live_handoff: cfg!(unix),
         direct_terminal_attach: cfg!(unix),
         preserve_legacy_doubled_escape_input: cfg!(target_os = "macos"),
+        process_inspection: process_inspection_capability(),
+        process_open_file_inspection: process_open_file_inspection_capability(),
+        pty: pty_capability(),
+        app_paths: app_path_policy(),
+        in_app_self_update: self_update_capability(),
+        background_update_checks: background_update_capability(),
+    }
+}
+
+/// Reject PTY launch before terminal or process setup when the platform has no
+/// PTY capability, so callers report an unsupported platform instead of a
+/// partial launch failure.
+pub(crate) fn ensure_pty_supported() -> std::io::Result<()> {
+    ensure_capability_supported(capabilities().pty, "PTY panes")
+}
+
+fn ensure_capability_supported(
+    support: CapabilitySupport,
+    feature: &'static str,
+) -> std::io::Result<()> {
+    if support.available() {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            format!("{feature} are not supported on this platform"),
+        ))
     }
 }
 
@@ -407,7 +712,7 @@ pub(crate) fn prepare_server_process(_handoff_import: bool) -> std::io::Result<b
     Ok(false)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub fn detach_server_daemon_command(command: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
 
@@ -424,7 +729,7 @@ pub fn detach_server_daemon_command(command: &mut std::process::Command) {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub fn current_process_is_detached_server_daemon() -> bool {
     unsafe { libc::getsid(0) == libc::getpid() }
 }
@@ -532,8 +837,11 @@ pub(crate) struct RemoteSshConfigPaths {
     pub(crate) multiplexing: bool,
 }
 
-pub(crate) const REMOTE_BRIDGE_IDLE_TIMEOUT_SUPPORTED: bool =
-    cfg!(any(target_os = "linux", target_os = "macos"));
+pub(crate) const REMOTE_BRIDGE_IDLE_TIMEOUT_SUPPORTED: bool = cfg!(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos"
+));
 
 #[cfg(unix)]
 mod remote_bridge;
@@ -574,9 +882,9 @@ pub(crate) fn begin_cli_output() {}
 #[cfg(not(unix))]
 pub(crate) fn end_cli_output() {}
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub use linux::*;
 
 #[cfg(target_os = "macos")]
@@ -592,12 +900,22 @@ pub use windows::*;
 #[cfg(not(windows))]
 pub(crate) use process_cwd as pane_process_cwd;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "windows"
+)))]
 mod fallback;
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "windows"
+)))]
 pub use fallback::*;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) fn available_pane_shell_from_job(child_pid: u32, job: ForegroundJob) -> Option<String> {
     if job.process_group_id != child_pid
         || job.processes.iter().any(|process| process.pid != child_pid)
@@ -620,7 +938,7 @@ fn normalized_process_name(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) fn is_powershell_process_name(name: &str) -> bool {
     matches!(
         normalized_process_name(name).as_str(),
@@ -628,7 +946,7 @@ pub(crate) fn is_powershell_process_name(name: &str) -> bool {
     )
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) fn interactive_unix_shell_command(
     argv: &[String],
     shell_name: &str,
@@ -711,12 +1029,12 @@ pub(crate) fn is_pane_shell_process_name(name: &str) -> bool {
     )
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 pub fn process_agent_hint(_pid: u32) -> Option<crate::detect::Agent> {
     None
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(crate) fn parse_agent_env_hint(environ: &[u8]) -> Option<crate::detect::Agent> {
     for record in environ.split(|&byte| byte == 0) {
         let Some(value) = record.strip_prefix(b"HERDR_AGENT=") else {
@@ -774,6 +1092,17 @@ impl PrefixInputSource for RealPrefixInputSource {
     fn restore(&mut self) {
         let _ = self.restore.take();
     }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn shared_ssh_control_path(
+    _namespace: &std::path::Path,
+    _target: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "interactive SSH recovery requires Unix OpenSSH multiplexing",
+    ))
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -921,7 +1250,8 @@ mod tests {
     #[test]
     fn detached_custom_command_preserves_unix_login_shell_flag() {
         let cmd = detached_custom_command_process("echo hello");
-        assert_eq!(cmd.get_program(), std::ffi::OsStr::new("/bin/sh"));
+        let shell = command_shell();
+        assert_eq!(cmd.get_program(), std::ffi::OsStr::new(shell));
         assert_eq!(
             cmd.get_args().collect::<Vec<_>>(),
             [
@@ -933,15 +1263,60 @@ mod tests {
 
     #[test]
     fn pane_custom_command_builder_preserves_unix_shell_flag() {
+        let shell = command_shell();
         let expected: Vec<std::ffi::OsString> =
-            vec!["/bin/sh".into(), "-c".into(), "echo hello".into()];
+            vec![shell.into(), "-c".into(), "echo hello".into()];
         assert_eq!(
             pane_custom_command_pty_builder("echo hello").get_argv(),
             &expected
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "android")]
+    #[test]
+    fn platform_selectors_wire_the_android_provider_policy() {
+        assert_eq!(DEFAULT_PANE_SHELL, android::DEFAULT_PANE_SHELL);
+        assert_eq!(command_shell(), android::COMMAND_SHELL);
+        assert_eq!(remote_ssh_config_system_path(), android::SYSTEM_SSH_CONFIG);
+        assert_eq!(remote_ssh_multiplexing_enabled(), android::SSH_MULTIPLEXING);
+        assert_eq!(remote_ssh_tmp_fallback_enabled(), android::SSH_TMP_FALLBACK);
+        assert_eq!(
+            remote_bridge_tmp_fallback_enabled(),
+            android::REMOTE_BRIDGE_TMP_FALLBACK
+        );
+        assert_eq!(
+            self_update_disabled_message(),
+            android::SELF_UPDATE_DISABLED_MESSAGE
+        );
+        assert_eq!(
+            background_update_checks_enabled(),
+            android::BACKGROUND_UPDATE_CHECKS
+        );
+        assert_eq!(app_path_policy(), android::APP_PATHS);
+        assert_eq!(process_inspection_capability(), android::PROCESS_INSPECTION);
+        assert_eq!(
+            process_open_file_inspection_capability(),
+            android::PROCESS_OPEN_FILE_INSPECTION
+        );
+        assert_eq!(pty_capability(), android::PTY);
+        assert_eq!(host_power_monitor_capability(), android::HOST_POWER_MONITOR);
+        assert_eq!(
+            host_shutdown_monitor_capability(),
+            android::HOST_SHUTDOWN_MONITOR
+        );
+        assert_eq!(wsl_detection_enabled(), android::WSL_DETECTION);
+        assert_eq!(self_update_capability(), android::IN_APP_SELF_UPDATE);
+        assert_eq!(
+            background_update_capability(),
+            if android::BACKGROUND_UPDATE_CHECKS {
+                CapabilitySupport::Supported
+            } else {
+                CapabilitySupport::Disabled
+            }
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
     fn parse_agent_env_hint_accepts_known_agents() {
         assert_eq!(
@@ -954,14 +1329,14 @@ mod tests {
         );
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
     fn parse_agent_env_hint_ignores_missing_or_unknown_agents() {
         assert_eq!(parse_agent_env_hint(b"PATH=/bin\0TERM=xterm\0"), None);
         assert_eq!(parse_agent_env_hint(b"HERDR_AGENT=not-an-agent\0"), None);
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     #[test]
     fn interactive_shell_command_quotes_for_posix_and_powershell() {
         let argv = vec![
@@ -1047,13 +1422,94 @@ mod tests {
     }
 }
 
-#[cfg(not(unix))]
-pub(crate) fn shared_ssh_control_path(
-    _namespace: &std::path::Path,
-    _target: &str,
-) -> std::io::Result<std::path::PathBuf> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "interactive SSH recovery requires Unix OpenSSH multiplexing",
-    ))
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn capability_support_availability_matches_semantics() {
+        assert!(CapabilitySupport::Supported.available());
+        assert!(CapabilitySupport::BestEffort.available());
+        assert!(!CapabilitySupport::Disabled.available());
+    }
+
+    #[test]
+    fn platform_capabilities_match_platform_provider_selectors() {
+        let capabilities = capabilities();
+        assert_eq!(
+            capabilities.process_inspection,
+            process_inspection_capability()
+        );
+        assert_eq!(
+            capabilities.process_open_file_inspection,
+            process_open_file_inspection_capability()
+        );
+        assert_eq!(capabilities.pty, pty_capability());
+        assert_eq!(capabilities.app_paths, app_path_policy());
+        assert_eq!(capabilities.in_app_self_update, self_update_capability());
+        assert_eq!(
+            capabilities.background_update_checks,
+            background_update_capability()
+        );
+        assert_eq!(
+            capabilities.in_app_self_update.available(),
+            self_update_disabled_message().is_none()
+        );
+        assert_eq!(
+            capabilities.background_update_checks.available(),
+            background_update_checks_enabled()
+        );
+        assert!(capabilities.app_paths.honors_xdg_env);
+        assert!(capabilities.app_paths.home_fallback);
+        if cfg!(any(unix, windows)) {
+            assert_eq!(capabilities.pty, CapabilitySupport::Supported);
+        } else {
+            assert_eq!(capabilities.pty, CapabilitySupport::Disabled);
+        }
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            assert!(capabilities.process_inspection.available());
+            assert!(capabilities.process_open_file_inspection.available());
+        } else if cfg!(any(target_os = "macos", target_os = "windows")) {
+            assert!(capabilities.process_inspection.available());
+            assert_eq!(
+                capabilities.process_open_file_inspection,
+                CapabilitySupport::Disabled
+            );
+        } else {
+            assert_eq!(capabilities.process_inspection, CapabilitySupport::Disabled);
+            assert_eq!(
+                capabilities.process_open_file_inspection,
+                CapabilitySupport::Disabled
+            );
+        }
+        assert_eq!(
+            host_power_monitor_capability().available(),
+            !cfg!(target_os = "android")
+                && cfg!(any(target_os = "linux", target_os = "macos", windows))
+        );
+        assert_eq!(
+            host_shutdown_monitor_capability().available(),
+            !cfg!(target_os = "android") && cfg!(any(target_os = "linux", target_os = "macos"))
+        );
+        if let Some(message) = self_update_disabled_message() {
+            assert!(message.starts_with("self-update is disabled"));
+        }
+    }
+
+    #[test]
+    fn unsupported_capability_fails_cleanly_for_every_target() {
+        let error = ensure_capability_supported(CapabilitySupport::Disabled, "test feature")
+            .expect_err("disabled capability must fail");
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains("test feature"));
+        assert!(ensure_capability_supported(CapabilitySupport::Supported, "test feature").is_ok());
+        assert!(ensure_capability_supported(CapabilitySupport::BestEffort, "test feature").is_ok());
+    }
+
+    #[test]
+    fn process_probes_degrade_cleanly_for_zero_pid_on_every_target() {
+        assert!(process_cwd(0).is_none());
+        assert!(process_open_file_paths(0).is_empty());
+        assert!(session_processes(0).is_empty());
+    }
 }

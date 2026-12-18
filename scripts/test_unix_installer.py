@@ -38,7 +38,7 @@ class UnixInstallerTests(unittest.TestCase):
             """#!/bin/sh
 case "$1" in
   -s) echo Linux ;;
-  -m) echo x86_64 ;;
+  -m) echo "${FAKE_UNAME_ARCH:-x86_64}" ;;
   -o)
     [ "${FAKE_UNAME_OS_UNAVAILABLE:-}" != "1" ] || exit 1
     echo "${FAKE_UNAME_OS:-GNU/Linux}"
@@ -107,15 +107,15 @@ exec {sha256sum} "$@"
 
         self.fail(f"unknown checksum tool fixture: {tool}")
 
-    def _write_manifest(self, checksum: str | None) -> Path:
+    def _write_manifest(
+        self, checksum: str | None, target: str = "linux-x86_64"
+    ) -> Path:
         manifest: dict[str, object] = {
             "version": "9.9.9",
-            "assets": {
-                "linux-x86_64": "https://example.invalid/herdr-linux-x86_64"
-            },
+            "assets": {target: f"https://example.invalid/herdr-{target}"},
         }
         if checksum is not None:
-            manifest["sha256"] = {"linux-x86_64": checksum}
+            manifest["sha256"] = {target: checksum}
         path = self.root / "latest.json"
         path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         return path
@@ -125,9 +125,10 @@ exec {sha256sum} "$@"
         checksum: str | None,
         tool: str = "sha256sum",
         extra_env: dict[str, str] | None = None,
+        target: str = "linux-x86_64",
     ) -> subprocess.CompletedProcess[str]:
         self._select_checksum_tool(tool)
-        manifest = self._write_manifest(checksum)
+        manifest = self._write_manifest(checksum, target)
         env = {
             **os.environ,
             "PATH": str(self.bin_dir),
@@ -157,7 +158,9 @@ exec {sha256sum} "$@"
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((self.install_dir / "herdr").read_bytes(), self.payload.read_bytes())
 
-    def test_android_is_rejected_before_replacing_existing_binary(self) -> None:
+    def test_android_non_aarch64_is_rejected_before_replacing_existing_binary(
+        self,
+    ) -> None:
         self.install_dir.mkdir()
         installed = self.install_dir / "herdr"
         installed.write_bytes(b"existing-herdr\n")
@@ -168,9 +171,22 @@ exec {sha256sum} "$@"
         )
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Android/Termux is not currently supported", result.stderr)
+        self.assertIn("only supported on aarch64", result.stderr)
         self.assertFalse((self.root / "curl-called").exists())
         self.assertEqual(installed.read_bytes(), b"existing-herdr\n")
+
+    def test_android_aarch64_installs_termux_asset(self) -> None:
+        result = self._run_installer(
+            self.expected_sha256,
+            extra_env={"FAKE_UNAME_OS": "Android", "FAKE_UNAME_ARCH": "aarch64"},
+            target="termux-aarch64",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("detected termux/aarch64", result.stdout)
+        self.assertEqual(
+            (self.install_dir / "herdr").read_bytes(), self.payload.read_bytes()
+        )
 
     def test_missing_uname_operating_system_flag_keeps_linux_supported(self) -> None:
         result = self._run_installer(

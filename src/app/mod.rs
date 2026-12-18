@@ -182,7 +182,9 @@ pub(crate) const APP_EVENT_CHANNEL_CAPACITY: usize = 256;
 pub(crate) const APP_EVENT_DRAIN_LIMIT: usize = 64;
 
 fn auto_updates_enabled(background_updates: bool) -> bool {
-    background_updates && !cfg!(debug_assertions)
+    background_updates
+        && !cfg!(debug_assertions)
+        && crate::platform::background_update_checks_enabled()
 }
 
 fn background_update_check_enabled(background_updates: bool, check_enabled: bool) -> bool {

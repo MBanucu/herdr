@@ -39,7 +39,31 @@ impl EnvEntry {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "android")]
+const TERMUX_SHELL: &str = "/data/data/com.termux/files/usr/bin/bash";
+#[cfg(target_os = "android")]
+const ANDROID_SYSTEM_SHELL: &str = "/system/bin/sh";
+
+#[cfg(target_os = "android")]
+fn android_fallback_shell(termux_shell_executable: bool) -> String {
+    if termux_shell_executable {
+        TERMUX_SHELL.into()
+    } else {
+        ANDROID_SYSTEM_SHELL.into()
+    }
+}
+
+#[cfg(target_os = "android")]
+fn get_shell() -> String {
+    // Android's password database points at the system shell. Prefer Termux's
+    // shell so new panes retain access to the installed userland. The caller
+    // already checks an explicit SHELL environment variable before this fallback.
+    let termux_shell_executable =
+        nix::unistd::access(TERMUX_SHELL, nix::unistd::AccessFlags::X_OK).is_ok();
+    android_fallback_shell(termux_shell_executable)
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
 fn get_shell() -> String {
     use nix::unistd::{access, AccessFlags};
     use std::ffi::CStr;
@@ -885,6 +909,36 @@ mod tests {
         assert!(is_cwd_relative_path("../foo"));
         assert!(!is_cwd_relative_path("foo"));
         assert!(!is_cwd_relative_path("/foo"));
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn android_shell_fallback_prefers_termux_bash() {
+        assert_eq!(
+            android_fallback_shell(true),
+            "/data/data/com.termux/files/usr/bin/bash"
+        );
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn android_shell_fallback_uses_system_sh_without_termux_bash() {
+        assert_eq!(android_fallback_shell(false), "/system/bin/sh");
+    }
+
+    #[cfg(target_os = "android")]
+    #[test]
+    fn android_shell_fallback_uses_detected_termux_shell() {
+        let mut cmd = CommandBuilder::new("dummy");
+        cmd.env_clear();
+        let termux_shell_executable =
+            nix::unistd::access(TERMUX_SHELL, nix::unistd::AccessFlags::X_OK).is_ok();
+        let expected = if termux_shell_executable {
+            TERMUX_SHELL
+        } else {
+            ANDROID_SYSTEM_SHELL
+        };
+        assert_eq!(cmd.get_shell(), expected);
     }
 
     #[test]

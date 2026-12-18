@@ -9,6 +9,8 @@ fn zig_target(target: &str) -> &str {
         "aarch64-unknown-linux-gnu" => "aarch64-linux-gnu",
         "x86_64-unknown-linux-musl" => "x86_64-linux-musl",
         "aarch64-unknown-linux-musl" => "aarch64-linux-musl",
+        "aarch64-linux-android" => "aarch64-linux-android.24",
+        "x86_64-linux-android" => "x86_64-linux-android.24",
         "x86_64-apple-darwin" => "x86_64-macos",
         "aarch64-apple-darwin" => "aarch64-macos",
         "aarch64-apple-ios" => "aarch64-ios",
@@ -54,6 +56,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_ZIG_SYSTEM_DIR");
     println!("cargo:rerun-if-env-changed=ZIG");
     println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_WINDOWS_LIBC");
+    println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_ANDROID_LIBC");
 
     let optimize = env::var("LIBGHOSTTY_VT_OPTIMIZE").unwrap_or_else(|_| "ReleaseFast".into());
     let simd = env_bool("LIBGHOSTTY_VT_SIMD").unwrap_or(true);
@@ -81,6 +84,17 @@ fn main() {
         .arg(format!("-Dtarget={zig_target}"))
         .arg(format!("-Dversion-string={version_string}"))
         .arg("-Demit-xcframework=false");
+    if target.ends_with("linux-android") {
+        // Pin the generic ARMv8-A baseline; SIMD stays runtime-dispatched.
+        command.arg("-Dcpu=baseline");
+        if let Some(libc_file) = env::var_os("LIBGHOSTTY_VT_ANDROID_LIBC") {
+            println!(
+                "cargo:rerun-if-changed={}",
+                PathBuf::from(&libc_file).display()
+            );
+            command.arg("--libc").arg(libc_file);
+        }
+    }
     if target.ends_with("windows-msvc") {
         if let Some(libc_file) = env::var_os("LIBGHOSTTY_VT_WINDOWS_LIBC") {
             println!(

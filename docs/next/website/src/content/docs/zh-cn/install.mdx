@@ -155,6 +155,10 @@ herdr update --handoff
 
 实时交接不适用于 Homebrew、mise 或 Nix 的包管理器更新。这些安装先用包管理器更新,再重新运行 Herdr,用更新后的客户端连接。兼容的旧服务器会继续运行。只有需要新版本的服务器端改动时,才稍后用 `herdr server stop` 或 `herdr session stop <name>` 重启它。
 
+## Android 与 Termux
+
+Android 上的原生 Termux 通过 MBanucu/herdr 分叉的 Termux 构建（在 MBanucu/herdr 发布中提供的 `herdr-termux-aarch64`）在 aarch64 上得到支持。安装程序会检测 Termux，需要 `curl`、`awk` 和 SHA-256 工具，且该目标禁用自更新；请通过重新运行安装程序来更新。支持的环境、安装与更新步骤、构建要求、限制和验证请参阅 [Android 与 Termux](/docs/zh-cn/android-termux/)。
+
 ## 系统要求
 
 Linux、macOS 和 Windows x86_64 都提供稳定通道二进制文件。受支持的工作流和已知限制见 [Windows 支持](/zh-cn/docs/windows-beta/)。Windows ARM64 通过 Windows 模拟运行 x86_64 构建。

@@ -2039,7 +2039,7 @@ fn windows_executable_machine_is_compatible(machine: u16, native_machine: u16) -
 
 #[cfg(not(windows))]
 fn default_pane_shell() -> String {
-    "/bin/sh".into()
+    crate::platform::DEFAULT_PANE_SHELL.into()
 }
 
 #[derive(Clone, Copy)]
@@ -2771,6 +2771,7 @@ impl PaneRuntime {
         initial_state: SpawnInitialState<'_>,
         agent_detection: AgentDetection,
     ) -> std::io::Result<Self> {
+        crate::platform::ensure_pty_supported()?;
         crate::logging::pane_spawn_started(pane_id.raw(), rows, cols, scrollback_limit_bytes);
 
         let (response_tx, _response_rx) = mpsc::channel::<Bytes>(1);
