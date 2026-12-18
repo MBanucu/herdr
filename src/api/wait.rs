@@ -18,6 +18,12 @@ use crate::api::{ApiRequestSender, EventHub};
 use crate::ipc::LocalStream;
 
 const AGENT_PROMPT_EFFECT_TIMEOUT_MS: u64 = 5_000;
+/// How long a settled prompt wait requires `idle` to hold before matching
+/// it. Agents can flicker idle at turn start (submit -> working -> idle
+/// gap -> working); matching that transient idle returns from
+/// `agent prompt --wait` before the turn has run. Blocked/done are
+/// terminal enough to match immediately; only idle is debounced.
+const AGENT_PROMPT_SETTLED_IDLE_STABLE_MS: u64 = 1_500;
 
 pub(super) fn wait_for_output(
     request_id: String,
@@ -161,6 +167,7 @@ pub(super) fn wait_for_agent(
             last_event_sequence,
             after_state_change_seq: None,
             accept_transient_status: true,
+            stable_idle_ms: 0,
             timeout_kind: AgentWaitTimeoutKind::Status,
         },
         stream,
@@ -273,6 +280,7 @@ pub(super) fn prompt_agent(
                 last_event_sequence,
                 after_state_change_seq: Some(prompt_state_change_seq),
                 accept_transient_status: true,
+                stable_idle_ms: 0,
                 timeout_kind,
             },
             stream,
@@ -304,6 +312,7 @@ pub(super) fn prompt_agent(
             last_event_sequence,
             after_state_change_seq: None,
             accept_transient_status: false,
+            stable_idle_ms: AGENT_PROMPT_SETTLED_IDLE_STABLE_MS,
             timeout_kind: AgentWaitTimeoutKind::Status,
         },
         stream,
@@ -347,6 +356,9 @@ struct ResolvedAgentWait {
     last_event_sequence: u64,
     after_state_change_seq: Option<u64>,
     accept_transient_status: bool,
+    /// When > 0, an `idle` match must hold continuously for this long
+    /// (same state_change_seq) before it settles the wait.
+    stable_idle_ms: u64,
     timeout_kind: AgentWaitTimeoutKind,
 }
 
@@ -359,6 +371,42 @@ enum AgentWaitTimeoutKind {
 enum AgentWaitOutcome {
     Matched(Box<crate::api::schema::AgentInfo>),
     Response(String),
+}
+
+/// Tracks a candidate settled `idle` observation: it only counts once
+/// the same state_change_seq has been observed continuously for the
+/// stability window. Any other observation resets the candidate.
+#[derive(Default)]
+struct StableIdleCandidate {
+    seq: Option<u64>,
+    since: Option<std::time::Instant>,
+}
+
+impl StableIdleCandidate {
+    fn observe(&mut self, seq: u64, now: std::time::Instant, stable_ms: u64) -> bool {
+        if stable_ms == 0 {
+            return true;
+        }
+        match (self.seq, self.since) {
+            (Some(candidate_seq), Some(since)) if candidate_seq == seq => {
+                now.duration_since(since) >= std::time::Duration::from_millis(stable_ms)
+            }
+            _ => {
+                self.seq = Some(seq);
+                self.since = Some(now);
+                false
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.seq = None;
+        self.since = None;
+    }
+
+    fn pending(&self) -> bool {
+        self.seq.is_some()
+    }
 }
 
 fn wait_for_resolved_agent(
@@ -382,13 +430,16 @@ fn wait_for_resolved_agent(
     let expected_agent = wait.initial.agent.clone();
     let pane_id = wait.initial.pane_id.clone();
     let mut last_event_sequence = wait.last_event_sequence;
+    let mut stable_idle = StableIdleCandidate::default();
 
     loop {
         if should_stop_connection(stream, running)? {
             return Ok(None);
         }
 
-        let mut should_probe = false;
+        // While an idle candidate is pending stability, probe on every
+        // poll tick: no further event may arrive to re-check it.
+        let mut should_probe = stable_idle.pending();
         let mut matched_event_status = None;
         for (sequence, event) in event_hub.events_after(last_event_sequence) {
             last_event_sequence = sequence;
@@ -479,7 +530,19 @@ fn wait_for_resolved_agent(
                 return Ok(Some(AgentWaitOutcome::Matched(Box::new(matched))));
             }
             if agent_wait_matches(&current, &wait.until, wait.after_state_change_seq) {
-                return Ok(Some(AgentWaitOutcome::Matched(Box::new(current))));
+                if current.agent_status != crate::api::schema::AgentStatus::Idle
+                    || stable_idle.observe(
+                        current.state_change_seq,
+                        std::time::Instant::now(),
+                        wait.stable_idle_ms,
+                    )
+                {
+                    return Ok(Some(AgentWaitOutcome::Matched(Box::new(current))));
+                }
+                // Transient idle: keep waiting until it proves stable
+                // or the agent leaves idle again.
+            } else {
+                stable_idle.reset();
             }
         }
 
@@ -502,7 +565,14 @@ fn wait_for_resolved_agent(
                     .map(AgentWaitOutcome::Response)
                     .map(Some);
             }
-            if agent_wait_matches(&current, &wait.until, wait.after_state_change_seq) {
+            if agent_wait_matches(&current, &wait.until, wait.after_state_change_seq)
+                && (current.agent_status != crate::api::schema::AgentStatus::Idle
+                    || stable_idle.observe(
+                        current.state_change_seq,
+                        std::time::Instant::now(),
+                        wait.stable_idle_ms,
+                    ))
+            {
                 return Ok(Some(AgentWaitOutcome::Matched(Box::new(current))));
             }
             return agent_wait_timeout(request_id, wait.timeout_kind, &current)
@@ -824,6 +894,34 @@ fn wait_matched_response(request_id: &str, event: serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_idle_candidate_requires_continuous_same_seq() {
+        let start = std::time::Instant::now();
+        let mut candidate = StableIdleCandidate::default();
+        // First observation only arms the candidate.
+        assert!(!candidate.observe(4, start, 1_500));
+        assert!(candidate.pending());
+        // Same seq before the window elapses: not settled yet.
+        assert!(!candidate.observe(4, start + std::time::Duration::from_millis(430), 1_500));
+        // Same seq after the window: settled.
+        assert!(candidate.observe(4, start + std::time::Duration::from_millis(1_500), 1_500));
+    }
+
+    #[test]
+    fn stable_idle_candidate_resets_on_seq_change_or_reset() {
+        let start = std::time::Instant::now();
+        let mut candidate = StableIdleCandidate::default();
+        assert!(!candidate.observe(4, start, 1_500));
+        // A new state change (agent left idle and came back) re-arms.
+        assert!(!candidate.observe(6, start + std::time::Duration::from_millis(2_000), 1_500));
+        assert!(!candidate.observe(6, start + std::time::Duration::from_millis(3_499), 1_500));
+        assert!(candidate.observe(6, start + std::time::Duration::from_millis(3_500), 1_500));
+        candidate.reset();
+        assert!(!candidate.pending());
+        // Zero stability window matches immediately (non-prompt waits).
+        assert!(candidate.observe(7, start, 0));
+    }
 
     #[test]
     fn agent_wait_probe_only_translates_agent_disappearance() {
