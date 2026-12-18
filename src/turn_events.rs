@@ -1,5 +1,5 @@
 //! Agent-owned typed turn events: per-pane tracker plus the exact
-//! `agent prompt --wait` state machine for turn-event-capable panes.
+//! `agent prompt --wait` / `agent wait` state machines for turn-event-capable panes.
 //!
 //! Three planes stay distinct: identity (`report-agent-session`), state
 //! snapshot (`report-agent`), and turn events (`report-turn-event`). Turn
@@ -250,6 +250,129 @@ impl TurnPromptWait {
     }
 }
 
+/// Standalone `agent wait` state machine for turn-event-capable panes.
+/// Unlike the prompt wait there is no submission to verify: the wait
+/// binds to the turn already open at entry (`open_turn_id`, if any) or
+/// adopts the next turn, and only typed events with `seq > baseline`
+/// settle it. Snapshot flicker (idle reported mid-turn) is not an input,
+/// so it can never settle the wait. `--until` mapping: `idle`/`done`
+/// settle on `turn_completed`; `blocked` settles on `turn_blocked`, and
+/// a completed turn still settles rather than timing out (terminal,
+/// mirroring the prompt wait); `working` settles on
+/// `turn_started`/`turn_resumed`. The default (idle/done/blocked)
+/// therefore settles on blocked or completed.
+#[derive(Debug)]
+pub(crate) struct TurnAgentWait {
+    baseline_seq: u64,
+    until: Vec<AgentStatus>,
+    turn_id: Option<String>,
+}
+
+impl TurnAgentWait {
+    pub(crate) fn new(
+        baseline_seq: u64,
+        until: Vec<AgentStatus>,
+        open_turn_id: Option<String>,
+    ) -> Self {
+        Self {
+            baseline_seq,
+            until,
+            turn_id: open_turn_id,
+        }
+    }
+
+    fn wants(&self, status: AgentStatus) -> bool {
+        self.until.contains(&status)
+    }
+
+    fn wants_completed(&self) -> bool {
+        self.wants(AgentStatus::Idle)
+            || self.wants(AgentStatus::Done)
+            || self.wants(AgentStatus::Blocked)
+    }
+
+    /// Whether an event for `turn_id` belongs to the bound turn.
+    /// Unknown-turn events are adopted when no turn is bound yet, so an
+    /// imperfect reporter never wedges the waiter.
+    fn adopts(&mut self, turn_id: &str) -> bool {
+        match &self.turn_id {
+            Some(bound) => bound == turn_id,
+            None => {
+                self.turn_id = Some(turn_id.to_string());
+                true
+            }
+        }
+    }
+
+    pub(crate) fn observe(&mut self, record: &TurnEventRecord) -> Option<TurnWaitSettle> {
+        if record.seq <= self.baseline_seq {
+            return None;
+        }
+        match record.event {
+            TurnEventKind::PromptAccepted => {
+                self.adopts(&record.turn_id);
+                None
+            }
+            TurnEventKind::TurnStarted => {
+                // A new turn supersedes whatever was open.
+                self.turn_id = Some(record.turn_id.clone());
+                self.wants(AgentStatus::Working)
+                    .then(|| TurnWaitSettle::Working {
+                        turn_id: record.turn_id.clone(),
+                    })
+            }
+            TurnEventKind::TurnResumed => {
+                if self.adopts(&record.turn_id) && self.wants(AgentStatus::Working) {
+                    return Some(TurnWaitSettle::Working {
+                        turn_id: record.turn_id.clone(),
+                    });
+                }
+                None
+            }
+            TurnEventKind::TurnBlocked => {
+                if self.adopts(&record.turn_id) && self.wants(AgentStatus::Blocked) {
+                    return Some(TurnWaitSettle::Blocked {
+                        turn_id: record.turn_id.clone(),
+                        kind: record.kind,
+                    });
+                }
+                None
+            }
+            TurnEventKind::TurnCompleted => {
+                if !self.adopts(&record.turn_id) {
+                    return None;
+                }
+                // The bound turn is closed; a working-only wait keeps
+                // waiting for the next turn to start.
+                self.turn_id = None;
+                self.wants_completed().then(|| TurnWaitSettle::Completed {
+                    turn_id: record.turn_id.clone(),
+                    outcome: record.outcome,
+                })
+            }
+        }
+    }
+}
+
+/// Whether a capable pane's current snapshot already satisfies a
+/// standalone wait, or whether the snapshot contradicts the open turn
+/// (idle/done/blocked flicker reported mid-turn) and the wait must bind
+/// to turn events instead. No open turn means the snapshot stands.
+pub(crate) fn turn_wait_already_matched(
+    status: AgentStatus,
+    phase: Option<TurnPhase>,
+    until: &[AgentStatus],
+) -> bool {
+    if !until.contains(&status) {
+        return false;
+    }
+    match phase {
+        Some(TurnPhase::Accepted | TurnPhase::Running) => status == AgentStatus::Working,
+        Some(TurnPhase::Blocked) => status == AgentStatus::Blocked,
+        Some(TurnPhase::Completed) | None => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,5 +528,153 @@ mod tests {
                 turn_id: "t1".into()
             })
         );
+    }
+    #[test]
+    fn agent_wait_binds_open_turn_and_ignores_other_turns() {
+        // Entered mid-turn t1 (baseline seq 10); idle flicker is not an
+        // input, and another turn's completion cannot settle it.
+        let mut wait = TurnAgentWait::new(
+            10,
+            vec![AgentStatus::Idle, AgentStatus::Done, AgentStatus::Blocked],
+            Some("t1".into()),
+        );
+        assert_eq!(
+            wait.observe(&record(TurnEventKind::TurnCompleted, "t1", 10)),
+            None,
+            "seq at baseline predates the wait"
+        );
+        assert_eq!(
+            wait.observe(&record(TurnEventKind::TurnCompleted, "other", 11)),
+            None
+        );
+        assert_eq!(
+            wait.observe(&record(TurnEventKind::TurnBlocked, "t1", 12)),
+            Some(TurnWaitSettle::Blocked {
+                turn_id: "t1".into(),
+                kind: Some(TurnBlockedKind::Question),
+            })
+        );
+    }
+
+    #[test]
+    fn agent_wait_idle_only_skips_blocked_and_settles_on_completed() {
+        let mut wait = TurnAgentWait::new(0, vec![AgentStatus::Idle], Some("t1".into()));
+        assert_eq!(
+            wait.observe(&record(TurnEventKind::TurnBlocked, "t1", 1)),
+            None
+        );
+        assert_eq!(
+            wait.observe(&record(TurnEventKind::TurnResumed, "t1", 2)),
+            None
+        );
+        assert!(matches!(
+            wait.observe(&record(TurnEventKind::TurnCompleted, "t1", 3)),
+            Some(TurnWaitSettle::Completed { .. })
+        ));
+    }
+
+    #[test]
+    fn agent_wait_blocked_only_settles_on_completed_terminal() {
+        let mut wait = TurnAgentWait::new(0, vec![AgentStatus::Blocked], Some("t1".into()));
+        assert!(matches!(
+            wait.observe(&record(TurnEventKind::TurnCompleted, "t1", 1)),
+            Some(TurnWaitSettle::Completed { .. })
+        ));
+    }
+
+    #[test]
+    fn agent_wait_adopts_next_turn_when_none_open() {
+        let mut wait = TurnAgentWait::new(5, vec![AgentStatus::Done], None);
+        assert_eq!(
+            wait.observe(&record(TurnEventKind::PromptAccepted, "t2", 6)),
+            None
+        );
+        assert_eq!(
+            wait.observe(&record(TurnEventKind::TurnStarted, "t2", 7)),
+            None
+        );
+        assert!(matches!(
+            wait.observe(&record(TurnEventKind::TurnCompleted, "t2", 8)),
+            Some(TurnWaitSettle::Completed { .. })
+        ));
+
+        // Unknown-turn terminal event is adopted, never wedges.
+        let mut wait = TurnAgentWait::new(5, vec![AgentStatus::Blocked], None);
+        assert!(matches!(
+            wait.observe(&record(TurnEventKind::TurnBlocked, "ghost", 6)),
+            Some(TurnWaitSettle::Blocked { .. })
+        ));
+    }
+
+    #[test]
+    fn agent_wait_working_settles_on_start_and_resume_not_completed() {
+        let mut wait = TurnAgentWait::new(0, vec![AgentStatus::Working], Some("t1".into()));
+        assert_eq!(
+            wait.observe(&record(TurnEventKind::TurnBlocked, "t1", 1)),
+            None
+        );
+        assert_eq!(
+            wait.observe(&record(TurnEventKind::TurnResumed, "t1", 2)),
+            Some(TurnWaitSettle::Working {
+                turn_id: "t1".into()
+            })
+        );
+
+        // Completed closes the bound turn; the next start settles.
+        let mut wait = TurnAgentWait::new(0, vec![AgentStatus::Working], Some("t1".into()));
+        assert_eq!(
+            wait.observe(&record(TurnEventKind::TurnCompleted, "t1", 1)),
+            None
+        );
+        assert_eq!(
+            wait.observe(&record(TurnEventKind::TurnStarted, "t2", 2)),
+            Some(TurnWaitSettle::Working {
+                turn_id: "t2".into()
+            })
+        );
+    }
+
+    #[test]
+    fn agent_wait_already_matched_rejects_mid_turn_flicker() {
+        let until = vec![AgentStatus::Idle, AgentStatus::Done, AgentStatus::Blocked];
+        // Idle/done/blocked snapshot while a turn is running: flicker.
+        assert!(!turn_wait_already_matched(
+            AgentStatus::Idle,
+            Some(TurnPhase::Running),
+            &until
+        ));
+        assert!(!turn_wait_already_matched(
+            AgentStatus::Done,
+            Some(TurnPhase::Accepted),
+            &until
+        ));
+        assert!(!turn_wait_already_matched(
+            AgentStatus::Idle,
+            Some(TurnPhase::Blocked),
+            &until
+        ));
+        // Consistent snapshot/phase pairs match immediately.
+        assert!(turn_wait_already_matched(
+            AgentStatus::Blocked,
+            Some(TurnPhase::Blocked),
+            &until
+        ));
+        assert!(turn_wait_already_matched(
+            AgentStatus::Idle,
+            Some(TurnPhase::Completed),
+            &until
+        ));
+        assert!(turn_wait_already_matched(AgentStatus::Idle, None, &until));
+        assert!(turn_wait_already_matched(
+            AgentStatus::Working,
+            Some(TurnPhase::Running),
+            &[AgentStatus::Working]
+        ));
+        // Status outside --until never matches.
+        assert!(!turn_wait_already_matched(
+            AgentStatus::Working,
+            Some(TurnPhase::Running),
+            &until
+        ));
     }
 }

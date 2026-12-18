@@ -153,6 +153,48 @@ pub(super) fn wait_for_agent(
         }
     };
     let until = agent_wait_statuses(params.until);
+    // Turn-event-capable panes wait on typed events, not the snapshot:
+    // an idle/done/blocked flicker reported mid-turn must not settle
+    // the wait. `--until unknown` has no event mapping and keeps the
+    // state wait, as do non-capable panes.
+    if let Some(turn) = initial.turn.as_ref().filter(|turn| {
+        turn.capable
+            && initial
+                .agent
+                .as_deref()
+                .is_none_or(|agent| agent == turn.agent)
+            && until
+                .iter()
+                .any(|status| *status != crate::api::schema::AgentStatus::Unknown)
+    }) {
+        if crate::turn_events::turn_wait_already_matched(initial.agent_status, turn.phase, &until) {
+            return agent_wait_success(request_id, initial).map(Some);
+        }
+        let open_turn_id = match turn.phase {
+            Some(
+                crate::api::schema::TurnPhase::Accepted
+                | crate::api::schema::TurnPhase::Running
+                | crate::api::schema::TurnPhase::Blocked,
+            ) => turn.turn_id.clone(),
+            _ => None,
+        };
+        return wait_for_turn_agent(
+            request_id,
+            TurnAgentWaitContext {
+                target: params.target,
+                until,
+                timeout_ms: params.timeout_ms,
+                baseline_seq: turn.last_seq,
+                open_turn_id,
+                initial,
+                last_event_sequence,
+            },
+            stream,
+            api_tx,
+            event_hub,
+            running,
+        );
+    }
     if agent_wait_matches(&initial, &until, None) {
         return agent_wait_success(request_id, initial).map(Some);
     }
@@ -475,6 +517,123 @@ fn wait_for_turn_prompt(
             .map(Some);
         }
         if total_deadline.is_some_and(|deadline| now >= deadline) {
+            let current = match agent_get(&request_id, &context.target, api_tx) {
+                Ok(agent) => agent,
+                Err(response) => return agent_wait_probe_error(response).map(Some),
+            };
+            if !agent_wait_identity_matches(
+                &current,
+                &expected_terminal_id,
+                expected_name.as_deref(),
+                expected_agent.as_deref(),
+            ) {
+                return agent_wait_not_running(request_id).map(Some);
+            }
+            return agent_wait_timeout(request_id, AgentWaitTimeoutKind::Status, &current)
+                .map(Some);
+        }
+        std::thread::sleep(CONNECTION_POLL_INTERVAL);
+    }
+}
+
+struct TurnAgentWaitContext {
+    target: String,
+    until: Vec<crate::api::schema::AgentStatus>,
+    timeout_ms: Option<u64>,
+    baseline_seq: u64,
+    open_turn_id: Option<String>,
+    initial: crate::api::schema::AgentInfo,
+    last_event_sequence: u64,
+}
+
+/// Standalone `agent wait` on a turn-event-capable pane: sleeps on
+/// typed turn events for the open/next turn. State-snapshot changes
+/// (including idle flicker mid-turn) never settle it; pane/agent
+/// disappearance and the caller timeout behave as in the state wait.
+fn wait_for_turn_agent(
+    request_id: String,
+    context: TurnAgentWaitContext,
+    stream: &mut LocalStream,
+    api_tx: &ApiRequestSender,
+    event_hub: &EventHub,
+    running: &Arc<AtomicBool>,
+) -> std::io::Result<Option<String>> {
+    let pane_id = context.initial.pane_id.clone();
+    let expected_terminal_id = context.initial.terminal_id.clone();
+    let expected_name = context
+        .initial
+        .name
+        .as_ref()
+        .filter(|name| name.as_str() == context.target)
+        .cloned();
+    let expected_agent = context.initial.agent.clone();
+    let mut wait = crate::turn_events::TurnAgentWait::new(
+        context.baseline_seq,
+        context.until,
+        context.open_turn_id,
+    );
+    let mut last_event_sequence = context.last_event_sequence;
+    let deadline = context
+        .timeout_ms
+        .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
+
+    loop {
+        if should_stop_connection(stream, running)? {
+            return Ok(None);
+        }
+        for (sequence, event) in event_hub.events_after(last_event_sequence) {
+            last_event_sequence = sequence;
+            match event.data {
+                EventData::PaneAgentTurnEvent {
+                    pane_id: event_pane,
+                    record,
+                    ..
+                } if event_pane == pane_id => {
+                    if wait.observe(&record).is_some() {
+                        let current = match agent_get(&request_id, &context.target, api_tx) {
+                            Ok(agent) => agent,
+                            Err(response) => {
+                                return agent_wait_probe_error(response).map(Some);
+                            }
+                        };
+                        if !agent_wait_identity_matches(
+                            &current,
+                            &expected_terminal_id,
+                            expected_name.as_deref(),
+                            expected_agent.as_deref(),
+                        ) {
+                            return agent_wait_not_running(request_id).map(Some);
+                        }
+                        return agent_wait_success(request_id, current).map(Some);
+                    }
+                }
+                EventData::PaneAgentDetected {
+                    pane_id: event_pane,
+                    released,
+                    ..
+                } if event_pane == pane_id && released => {
+                    return agent_wait_not_running(request_id).map(Some);
+                }
+                EventData::PaneMoved {
+                    previous_pane_id, ..
+                } if previous_pane_id == pane_id => {
+                    return agent_wait_not_running(request_id).map(Some);
+                }
+                EventData::PaneClosed {
+                    pane_id: event_pane,
+                    ..
+                }
+                | EventData::PaneExited {
+                    pane_id: event_pane,
+                    ..
+                } if event_pane == pane_id => {
+                    return agent_wait_not_running(request_id).map(Some);
+                }
+                _ => {}
+            }
+        }
+
+        if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             let current = match agent_get(&request_id, &context.target, api_tx) {
                 Ok(agent) => agent,
                 Err(response) => return agent_wait_probe_error(response).map(Some),
