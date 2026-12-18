@@ -59,6 +59,7 @@ mod terminal_modes;
 mod terminal_notify;
 mod terminal_theme;
 mod thread_spawn;
+mod turn_events;
 mod ui;
 mod update;
 mod workspace;

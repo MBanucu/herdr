@@ -262,7 +262,18 @@ herdr pane report-agent <pane_id> \
   [--seq N] \
   [--agent-session-id ID] \
   [--agent-session-path PATH] \
+  [--turn-events] \
   [-- RESUME_COMMAND...]
+
+herdr pane report-turn-event <pane_id> \
+  --source ID \
+  --agent LABEL \
+  --event prompt_accepted|turn_started|turn_blocked|turn_resumed|turn_completed \
+  --turn-id ID \
+  --seq N \
+  [--kind question|permission|auth] \
+  [--outcome done|error|cancelled] \
+  [--message TEXT]
 
 herdr pane report-agent-session <pane_id> \
   --source ID \
@@ -281,6 +292,7 @@ herdr pane release-agent <pane_id> \
 
 `report-agent-session` はライフサイクル状態を報告せずにネイティブセッション識別子を更新します。`release-agent` は、そのエージェントプロセスが終了したときに、そのソースのライフサイクル権限を終了します。
 
+`report-agent --turn-events` は、エージェントが型付きターンイベントを報告することを宣言します。有効な `report-turn-event` も同じ宣言になります。ターンイベントは安定した `--turn-id` と、同じ `--source` の `report-agent` と共有する単調増加の `--seq` を持ちます（2つのコマンド間で seq を再利用しないでください）。`--kind` は `turn_blocked` のときだけ必須で、`--outcome` は `turn_completed` のときだけ必須です。古い seq や重複した seq は受け付けられますが無視されます。対応ペインでは `agent prompt --wait` が送信したターンの `turn_completed`（結果は `.result.agent.turn.outcome`）または `turn_blocked` で正確に完了し、送信後5秒以内の `prompt_accepted`/`turn_started` を要求します。その他のペインは従来のヒューリスティックな待機のままです。
 `--` の後の引数は、サーバー再起動後にこのセッションを再開するために Herdr が実行するコマンドです。最初の引数は `PATH` 上の単純なコマンド名でなければならず、どの引数にもアポストロフィを含めることはできません。
 
 公式インテグレーションがネイティブセッション参照を報告している場合、`pane get`、`pane list`、`agent get`、`agent list` は読み取り専用の `agent_session` オブジェクトを含みます。ネイティブセッション参照が保存されていない場合、このフィールドは省略されます。

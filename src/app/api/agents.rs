@@ -329,8 +329,22 @@ impl App {
         let Some(terminal) = self.state.terminals.get(terminal_id) else {
             return agent_not_found(id, &target.target);
         };
+        let turn_events = terminal.turn_events.info().map(|info| {
+            serde_json::json!({
+                "capable": info.capable,
+                "source": info.source,
+                "agent": info.agent,
+                "turn_id": info.turn_id,
+                "phase": info.phase,
+                "blocked_kind": info.blocked_kind,
+                "outcome": info.outcome,
+                "last_seq": info.last_seq,
+                "message": info.message,
+                "recent": terminal.turn_events.recent().collect::<Vec<_>>(),
+            })
+        });
         if terminal.full_lifecycle_hook_authority_active() {
-            let explain = serde_json::json!({
+            let mut explain = serde_json::json!({
                 "agent": terminal.effective_agent_label().unwrap_or("unknown"),
                 "state": crate::detect::manifest::agent_state_label(terminal.state),
                 "manifest_source": null,
@@ -351,6 +365,7 @@ impl App {
                 "warning": null,
                 "evaluated_rules": [],
             });
+            explain["turn_events"] = turn_events.into();
             return encode_success(id, ResponseResult::AgentExplain { explain });
         }
         let Some(agent) = terminal.effective_known_agent().or(terminal.detected_agent) else {
@@ -375,7 +390,8 @@ impl App {
                 osc_progress: &osc_progress,
             },
         );
-        let value = crate::detect::manifest::explain_to_json_value(&explain);
+        let mut value = crate::detect::manifest::explain_to_json_value(&explain);
+        value["turn_events"] = turn_events.into();
 
         encode_success(id, ResponseResult::AgentExplain { explain: value })
     }

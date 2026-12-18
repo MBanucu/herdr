@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::common::{AgentStatus, ReadFormat, ReadSource};
+use super::common::{AgentStatus, AgentTurnInfo, ReadFormat, ReadSource};
 use crate::cli::agent::bindings;
 use crate::cli::projection::{cli_params, Field};
 
@@ -244,6 +244,10 @@ pub struct AgentInfo {
     /// The current idle transition completed work, independently of who has viewed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_seq: Option<u64>,
+    /// Turn-event capability and current turn, when the agent declared or
+    /// reported typed turn events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<AgentTurnInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

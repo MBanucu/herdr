@@ -255,3 +255,81 @@ pub enum AgentStatus {
 pub(crate) fn default_true() -> bool {
     true
 }
+
+/// Typed agent turn lifecycle event (turn-event plane, distinct from the
+/// identity and state-snapshot planes). Events carry a `turn_id` and share
+/// one monotonic `seq` space per reporting source with `pane.report_agent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEventKind {
+    PromptAccepted,
+    TurnStarted,
+    TurnBlocked,
+    TurnResumed,
+    TurnCompleted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnBlockedKind {
+    Question,
+    Permission,
+    Auth,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOutcome {
+    Done,
+    Error,
+    Cancelled,
+}
+
+/// Current phase of the pane's tracked turn. `blocked` is a sub-state of an
+/// open turn; only `completed` (or the initial state) means idle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnPhase {
+    Accepted,
+    Running,
+    Blocked,
+    Completed,
+}
+
+/// One accepted turn event, as retained in the per-pane ring buffer and
+/// delivered to `pane.agent_turn_event` subscribers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct TurnEventRecord {
+    pub source: String,
+    pub agent: String,
+    pub event: TurnEventKind,
+    pub turn_id: String,
+    pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<TurnBlockedKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TurnOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Turn-event capability and current turn state for a pane. Present only
+/// when the agent declared `--turn-events` or reported a turn event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AgentTurnInfo {
+    pub capable: bool,
+    pub source: String,
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<TurnPhase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_kind: Option<TurnBlockedKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TurnOutcome>,
+    /// Highest accepted turn-event seq for `source` (0 before any event).
+    pub last_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}

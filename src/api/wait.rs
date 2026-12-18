@@ -248,6 +248,34 @@ pub(super) fn prompt_agent(
         return agent_wait_not_running(request_id).map(Some);
     }
 
+    // Exact turn-event wait for capable panes: only typed events with
+    // seq > baseline settle it; snapshot flicker cannot. Non-capable
+    // panes keep the heuristic stable-idle path below unchanged.
+    if let Some(turn) = before_prompt.turn.as_ref().filter(|turn| {
+        turn.capable
+            && before_prompt
+                .agent
+                .as_deref()
+                .is_none_or(|agent| agent == turn.agent)
+    }) {
+        return wait_for_turn_prompt(
+            request_id,
+            TurnPromptWaitContext {
+                target,
+                until: wait.until.clone(),
+                timeout_ms: wait.timeout_ms,
+                wait_started,
+                baseline_seq: turn.last_seq,
+                initial: prompted,
+                last_event_sequence,
+            },
+            stream,
+            api_tx,
+            event_hub,
+            running,
+        );
+    }
+
     let prompt_activity_observed = prompt_started_working
         || matches!(
             prompted.agent_status,
@@ -328,6 +356,142 @@ pub(super) fn prompt_agent(
         AgentWaitOutcome::Response(response) => return Ok(Some(response)),
     };
     agent_prompt_success(request_id, agent).map(Some)
+}
+
+struct TurnPromptWaitContext {
+    target: String,
+    until: Vec<crate::api::schema::AgentStatus>,
+    timeout_ms: Option<u64>,
+    wait_started: std::time::Instant,
+    baseline_seq: u64,
+    initial: crate::api::schema::AgentInfo,
+    last_event_sequence: u64,
+}
+
+fn wait_for_turn_prompt(
+    request_id: String,
+    context: TurnPromptWaitContext,
+    stream: &mut LocalStream,
+    api_tx: &ApiRequestSender,
+    event_hub: &EventHub,
+    running: &Arc<AtomicBool>,
+) -> std::io::Result<Option<String>> {
+    let pane_id = context.initial.pane_id.clone();
+    let expected_terminal_id = context.initial.terminal_id.clone();
+    let expected_name = context
+        .initial
+        .name
+        .as_ref()
+        .filter(|name| name.as_str() == context.target)
+        .cloned();
+    let expected_agent = context.initial.agent.clone();
+    let mut wait = crate::turn_events::TurnPromptWait::new(context.baseline_seq, context.until);
+    let mut last_event_sequence = context.last_event_sequence;
+    let total_deadline = context
+        .timeout_ms
+        .map(|ms| context.wait_started + std::time::Duration::from_millis(ms));
+    let effect_deadline = std::time::Instant::now()
+        + std::time::Duration::from_millis(AGENT_PROMPT_EFFECT_TIMEOUT_MS);
+
+    loop {
+        if should_stop_connection(stream, running)? {
+            return Ok(None);
+        }
+        for (sequence, event) in event_hub.events_after(last_event_sequence) {
+            last_event_sequence = sequence;
+            match event.data {
+                EventData::PaneAgentTurnEvent {
+                    pane_id: event_pane,
+                    record,
+                    ..
+                } if event_pane == pane_id => {
+                    if wait.observe(&record).is_some() {
+                        let current = match agent_get(&request_id, &context.target, api_tx) {
+                            Ok(agent) => agent,
+                            Err(response) => {
+                                return agent_wait_probe_error(response).map(Some);
+                            }
+                        };
+                        if !agent_wait_identity_matches(
+                            &current,
+                            &expected_terminal_id,
+                            expected_name.as_deref(),
+                            expected_agent.as_deref(),
+                        ) {
+                            return agent_wait_not_running(request_id).map(Some);
+                        }
+                        return agent_prompt_success(request_id, current).map(Some);
+                    }
+                }
+                EventData::PaneAgentDetected {
+                    pane_id: event_pane,
+                    released,
+                    ..
+                } if event_pane == pane_id && released => {
+                    return agent_wait_not_running(request_id).map(Some);
+                }
+                EventData::PaneMoved {
+                    previous_pane_id, ..
+                } if previous_pane_id == pane_id => {
+                    return agent_wait_not_running(request_id).map(Some);
+                }
+                EventData::PaneClosed {
+                    pane_id: event_pane,
+                    ..
+                }
+                | EventData::PaneExited {
+                    pane_id: event_pane,
+                    ..
+                } if event_pane == pane_id => {
+                    return agent_wait_not_running(request_id).map(Some);
+                }
+                _ => {}
+            }
+        }
+
+        let now = std::time::Instant::now();
+        if !wait.submission_verified() && now >= effect_deadline {
+            // Caller timeout expiring first is a plain timeout, matching
+            // the heuristic path.
+            if total_deadline.is_some_and(|deadline| deadline <= effect_deadline) {
+                let current = match agent_get(&request_id, &context.target, api_tx) {
+                    Ok(agent) => agent,
+                    Err(response) => return agent_wait_probe_error(response).map(Some),
+                };
+                return agent_wait_timeout(request_id, AgentWaitTimeoutKind::Status, &current)
+                    .map(Some);
+            }
+            let current = match agent_get(&request_id, &context.target, api_tx) {
+                Ok(agent) => agent,
+                Err(response) => return agent_wait_probe_error(response).map(Some),
+            };
+            return agent_wait_timeout(
+                request_id,
+                AgentWaitTimeoutKind::PromptStalled {
+                    timeout_ms: AGENT_PROMPT_EFFECT_TIMEOUT_MS,
+                },
+                &current,
+            )
+            .map(Some);
+        }
+        if total_deadline.is_some_and(|deadline| now >= deadline) {
+            let current = match agent_get(&request_id, &context.target, api_tx) {
+                Ok(agent) => agent,
+                Err(response) => return agent_wait_probe_error(response).map(Some),
+            };
+            if !agent_wait_identity_matches(
+                &current,
+                &expected_terminal_id,
+                expected_name.as_deref(),
+                expected_agent.as_deref(),
+            ) {
+                return agent_wait_not_running(request_id).map(Some);
+            }
+            return agent_wait_timeout(request_id, AgentWaitTimeoutKind::Status, &current)
+                .map(Some);
+        }
+        std::thread::sleep(CONNECTION_POLL_INTERVAL);
+    }
 }
 
 fn remaining_timeout_ms(total_ms: Option<u64>, started: std::time::Instant) -> Option<u64> {
@@ -731,7 +895,7 @@ fn agent_wait_timeout(
             (
                 "agent_prompt_stalled",
                 format!(
-                    "agent prompt produced no observed working or blocked state within {timeout_ms} ms; current status is {status}"
+                    "agent prompt produced no observed working, blocked, or turn-event activity within {timeout_ms} ms; current status is {status}"
                 ),
             )
         }

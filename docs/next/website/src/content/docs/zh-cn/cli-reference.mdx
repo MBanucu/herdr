@@ -262,7 +262,18 @@ herdr pane report-agent <pane_id> \
   [--seq N] \
   [--agent-session-id ID] \
   [--agent-session-path PATH] \
+  [--turn-events] \
   [-- RESUME_COMMAND...]
+
+herdr pane report-turn-event <pane_id> \
+  --source ID \
+  --agent LABEL \
+  --event prompt_accepted|turn_started|turn_blocked|turn_resumed|turn_completed \
+  --turn-id ID \
+  --seq N \
+  [--kind question|permission|auth] \
+  [--outcome done|error|cancelled] \
+  [--message TEXT]
 
 herdr pane report-agent-session <pane_id> \
   --source ID \
@@ -281,6 +292,7 @@ herdr pane release-agent <pane_id> \
 
 `report-agent-session` 只更新原生会话身份,不上报生命周期状态。`release-agent` 在智能体进程退出时结束该来源的生命周期权威。
 
+`report-agent --turn-events` 声明该智能体上报类型化回合事件;任何有效的 `report-turn-event` 也构成此声明。回合事件携带稳定的 `--turn-id`,以及与同一 `--source` 的 `report-agent` 共享的单调递增 `--seq`(不要在两个命令之间复用 seq)。`--kind` 仅在 `turn_blocked` 时必填,`--outcome` 仅在 `turn_completed` 时必填;过期或重复的 seq 会被接受但忽略。对于支持的窗格,`agent prompt --wait` 会精确地在所提交回合的 `turn_completed`(结果见 `.result.agent.turn.outcome`)或 `turn_blocked` 时返回,并要求提交后 5 秒内出现 `prompt_accepted`/`turn_started`;其他窗格保持原有的启发式等待。
 `--` 之后的参数是服务器重启后 Herdr 为恢复此会话而运行的命令。第一个参数必须是 `PATH` 上的普通命令名,并且任何参数都不能包含撇号。
 
 当官方集成上报了原生会话引用时,`pane get`、`pane list`、`agent get` 和 `agent list` 会包含一个只读的 `agent_session` 对象。没有存储原生会话引用时,该字段被省略。

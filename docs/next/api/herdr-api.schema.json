@@ -709,6 +709,75 @@
               "type": "object"
             },
             {
+              "description": "One accepted turn event, as retained in the per-pane ring buffer and\ndelivered to `pane.agent_turn_event` subscribers.",
+              "properties": {
+                "agent": {
+                  "type": "string"
+                },
+                "event": {
+                  "$ref": "#/schemas/event/$defs/TurnEventKind"
+                },
+                "kind": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/event/$defs/TurnBlockedKind"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "message": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "outcome": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/event/$defs/TurnOutcome"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pane_id": {
+                  "type": "string"
+                },
+                "seq": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "turn_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "pane_agent_turn_event",
+                  "type": "string"
+                },
+                "workspace_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "pane_id",
+                "workspace_id",
+                "source",
+                "agent",
+                "event",
+                "turn_id",
+                "seq"
+              ],
+              "type": "object"
+            },
+            {
               "properties": {
                 "layout": {
                   "$ref": "#/schemas/event/$defs/PaneLayoutSnapshot"
@@ -753,6 +822,7 @@
             "pane_exited",
             "pane_agent_detected",
             "pane_agent_status_changed",
+            "pane_agent_turn_event",
             "layout_updated"
           ],
           "type": "string"
@@ -1073,6 +1143,33 @@
             "agent_status"
           ],
           "type": "object"
+        },
+        "TurnBlockedKind": {
+          "enum": [
+            "question",
+            "permission",
+            "auth"
+          ],
+          "type": "string"
+        },
+        "TurnEventKind": {
+          "description": "Typed agent turn lifecycle event (turn-event plane, distinct from the\nidentity and state-snapshot planes). Events carry a `turn_id` and share\none monotonic `seq` space per reporting source with `pane.report_agent`.",
+          "enum": [
+            "prompt_accepted",
+            "turn_started",
+            "turn_blocked",
+            "turn_resumed",
+            "turn_completed"
+          ],
+          "type": "string"
+        },
+        "TurnOutcome": {
+          "enum": [
+            "done",
+            "error",
+            "cancelled"
+          ],
+          "type": "string"
         },
         "WorkspaceInfo": {
           "properties": {
@@ -2932,6 +3029,10 @@
             },
             "state": {
               "$ref": "#/schemas/request/$defs/PaneAgentState"
+            },
+            "turn_events": {
+              "description": "Declare that this agent reports typed turn events via\n`pane.report_turn_event`, enabling exact `agent prompt --wait`.",
+              "type": "boolean"
             }
           },
           "required": [
@@ -3081,6 +3182,65 @@
           "required": [
             "pane_id",
             "source"
+          ],
+          "type": "object"
+        },
+        "PaneReportTurnEventParams": {
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "event": {
+              "$ref": "#/schemas/request/$defs/TurnEventKind"
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/TurnBlockedKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "message": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/TurnOutcome"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "seq": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "source": {
+              "type": "string"
+            },
+            "turn_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "source",
+            "agent",
+            "event",
+            "turn_id",
+            "seq"
           ],
           "type": "object"
         },
@@ -4257,6 +4417,33 @@
               "type": "object"
             },
             {
+              "description": "Typed agent turn events. Omit `pane_id` for all panes; `since_seq`\nreplays retained events whose agent seq is greater than it.",
+              "properties": {
+                "pane_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "since_seq": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "type": {
+                  "const": "pane.agent_turn_event",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
+            },
+            {
               "properties": {
                 "type": {
                   "const": "layout.updated",
@@ -4363,6 +4550,33 @@
             "top-right",
             "bottom-left",
             "bottom-right"
+          ],
+          "type": "string"
+        },
+        "TurnBlockedKind": {
+          "enum": [
+            "question",
+            "permission",
+            "auth"
+          ],
+          "type": "string"
+        },
+        "TurnEventKind": {
+          "description": "Typed agent turn lifecycle event (turn-event plane, distinct from the\nidentity and state-snapshot planes). Events carry a `turn_id` and share\none monotonic `seq` space per reporting source with `pane.report_agent`.",
+          "enum": [
+            "prompt_accepted",
+            "turn_started",
+            "turn_blocked",
+            "turn_resumed",
+            "turn_completed"
+          ],
+          "type": "string"
+        },
+        "TurnOutcome": {
+          "enum": [
+            "done",
+            "error",
+            "cancelled"
           ],
           "type": "string"
         },
@@ -5964,6 +6178,22 @@
         {
           "properties": {
             "method": {
+              "const": "pane.report_turn_event",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneReportTurnEventParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "pane.report_metadata",
               "type": "string"
             },
@@ -6660,6 +6890,17 @@
               },
               "type": "object"
             },
+            "turn": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/AgentTurnInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Turn-event capability and current turn, when the agent declared or\nreported typed turn events."
+            },
             "workspace_id": {
               "type": "string"
             }
@@ -6775,6 +7016,75 @@
             "unknown"
           ],
           "type": "string"
+        },
+        "AgentTurnInfo": {
+          "description": "Turn-event capability and current turn state for a pane. Present only\nwhen the agent declared `--turn-events` or reported a turn event.",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "blocked_kind": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/TurnBlockedKind"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "capable": {
+              "type": "boolean"
+            },
+            "last_seq": {
+              "description": "Highest accepted turn-event seq for `source` (0 before any event).",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "message": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "outcome": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/TurnOutcome"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "phase": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/TurnPhase"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "source": {
+              "type": "string"
+            },
+            "turn_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "capable",
+            "source",
+            "agent",
+            "last_seq"
+          ],
+          "type": "object"
         },
         "ClientWindowTitleReason": {
           "enum": [
@@ -7422,6 +7732,75 @@
               "type": "object"
             },
             {
+              "description": "One accepted turn event, as retained in the per-pane ring buffer and\ndelivered to `pane.agent_turn_event` subscribers.",
+              "properties": {
+                "agent": {
+                  "type": "string"
+                },
+                "event": {
+                  "$ref": "#/schemas/success_response/$defs/TurnEventKind"
+                },
+                "kind": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/TurnBlockedKind"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "message": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "outcome": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/schemas/success_response/$defs/TurnOutcome"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "pane_id": {
+                  "type": "string"
+                },
+                "seq": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "turn_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "pane_agent_turn_event",
+                  "type": "string"
+                },
+                "workspace_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "pane_id",
+                "workspace_id",
+                "source",
+                "agent",
+                "event",
+                "turn_id",
+                "seq"
+              ],
+              "type": "object"
+            },
+            {
               "properties": {
                 "layout": {
                   "$ref": "#/schemas/success_response/$defs/PaneLayoutSnapshot"
@@ -7481,6 +7860,7 @@
             "pane_exited",
             "pane_agent_detected",
             "pane_agent_status_changed",
+            "pane_agent_turn_event",
             "layout_updated"
           ],
           "type": "string"
@@ -10572,6 +10952,43 @@
             "agent_status"
           ],
           "type": "object"
+        },
+        "TurnBlockedKind": {
+          "enum": [
+            "question",
+            "permission",
+            "auth"
+          ],
+          "type": "string"
+        },
+        "TurnEventKind": {
+          "description": "Typed agent turn lifecycle event (turn-event plane, distinct from the\nidentity and state-snapshot planes). Events carry a `turn_id` and share\none monotonic `seq` space per reporting source with `pane.report_agent`.",
+          "enum": [
+            "prompt_accepted",
+            "turn_started",
+            "turn_blocked",
+            "turn_resumed",
+            "turn_completed"
+          ],
+          "type": "string"
+        },
+        "TurnOutcome": {
+          "enum": [
+            "done",
+            "error",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        "TurnPhase": {
+          "description": "Current phase of the pane's tracked turn. `blocked` is a sub-state of an\nopen turn; only `completed` (or the initial state) means idle.",
+          "enum": [
+            "accepted",
+            "running",
+            "blocked",
+            "completed"
+          ],
+          "type": "string"
         },
         "WorkspaceInfo": {
           "properties": {

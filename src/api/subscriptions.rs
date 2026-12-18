@@ -97,8 +97,30 @@ pub(super) struct ActiveEventSubscription {
     last_sequence: u64,
 }
 
+pub(super) struct ActiveTurnEventSubscription {
+    pane_id: Option<String>,
+    since_seq: Option<u64>,
+    last_sequence: u64,
+}
+
+impl ActiveTurnEventSubscription {
+    fn matches(&self, event: &crate::api::schema::EventEnvelope) -> bool {
+        let crate::api::schema::EventData::PaneAgentTurnEvent {
+            pane_id, record, ..
+        } = &event.data
+        else {
+            return false;
+        };
+        self.pane_id
+            .as_deref()
+            .is_none_or(|wanted| wanted == pane_id)
+            && self.since_seq.is_none_or(|since| record.seq > since)
+    }
+}
+
 pub(super) enum ActiveSubscription {
     Event(ActiveEventSubscription),
+    TurnEvent(ActiveTurnEventSubscription),
     OutputMatched(ActiveOutputMatchedSubscription),
     AgentStatusChanged(Box<ActiveAgentStatusChangedSubscription>),
     ScrollChanged(ActiveScrollChangedSubscription),
@@ -159,6 +181,20 @@ impl ActiveSubscription {
                 Ok(event_subscription(EventKind::PaneAgentDetected))
             }
             Subscription::LayoutUpdated {} => Ok(event_subscription(EventKind::LayoutUpdated)),
+            Subscription::PaneAgentTurnEvent { pane_id, since_seq } => {
+                // since_seq replays retained history (per-pane ring buffer
+                // events are also in the hub); without it, only new events.
+                let last_sequence = if since_seq.is_some() {
+                    0
+                } else {
+                    event_start_sequence
+                };
+                Ok(Self::TurnEvent(ActiveTurnEventSubscription {
+                    pane_id,
+                    since_seq,
+                    last_sequence,
+                }))
+            }
             Subscription::PaneOutputMatched {
                 pane_id,
                 source,
@@ -254,6 +290,15 @@ impl ActiveSubscription {
     ) -> Option<serde_json::Value> {
         match self {
             Self::Event(subscription) => subscription.poll(event_hub),
+            Self::TurnEvent(subscription) => {
+                for (sequence, event) in event_hub.events_after(subscription.last_sequence) {
+                    subscription.last_sequence = sequence;
+                    if subscription.matches(&event) {
+                        return serde_json::to_value(event).ok();
+                    }
+                }
+                None
+            }
             Self::OutputMatched(subscription) => {
                 serde_json::to_value(subscription.poll(api_tx)?).ok()
             }
@@ -309,6 +354,17 @@ impl ActiveSubscription {
                     if let Some(event) =
                         subscription.poll_snapshot(api_tx, event_hub).ok().flatten()
                     {
+                        matching.push(serde_json::to_value(event).map_err(event_encoding_error)?);
+                    }
+                }
+                Ok(matching)
+            }
+            Self::TurnEvent(subscription) => {
+                let events = subscription_events_after(event_hub, subscription.last_sequence)?;
+                let mut matching = Vec::new();
+                for (sequence, event) in events {
+                    subscription.last_sequence = sequence;
+                    if subscription.matches(&event) {
                         matching.push(serde_json::to_value(event).map_err(event_encoding_error)?);
                     }
                 }
@@ -744,6 +800,69 @@ mod tests {
         event_hub.push(workspace_focused_event("after_setup"));
         let live_event = subscription.poll(&api_tx, &event_hub).expect("live event");
         assert_eq!(live_event["data"]["workspace_id"], "after_setup");
+    }
+
+    #[test]
+    fn turn_event_subscription_filters_pane_and_replays_since_seq() {
+        use crate::api::schema::{TurnEventKind, TurnEventRecord};
+        let event = |pane_id: &str, seq: u64| EventEnvelope {
+            event: EventKind::PaneAgentTurnEvent,
+            data: EventData::PaneAgentTurnEvent {
+                pane_id: pane_id.into(),
+                workspace_id: "w1".into(),
+                record: TurnEventRecord {
+                    source: "freebuff".into(),
+                    agent: "freebuff".into(),
+                    event: TurnEventKind::TurnStarted,
+                    turn_id: "t1".into(),
+                    seq,
+                    kind: None,
+                    outcome: None,
+                    message: None,
+                },
+            },
+        };
+        let event_hub = EventHub::default();
+        event_hub.push(event("w1:p1", 3));
+        event_hub.push(event("w1:p2", 4));
+        event_hub.push(event("w1:p1", 5));
+        let (api_tx, _api_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        // since_seq replays retained history for the pane only.
+        let mut replay = ActiveSubscription::new(
+            Subscription::PaneAgentTurnEvent {
+                pane_id: Some("w1:p1".into()),
+                since_seq: Some(3),
+            },
+            "test",
+            0,
+            &api_tx,
+            &event_hub,
+            event_hub.current_sequence(),
+        )
+        .unwrap();
+        let events = replay.poll_batch(&api_tx, &event_hub).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["event"], "pane_agent_turn_event");
+        assert_eq!(events[0]["data"]["seq"], 5);
+        assert_eq!(events[0]["data"]["event"], "turn_started");
+
+        // Without since_seq only new events arrive.
+        let mut live = ActiveSubscription::new(
+            Subscription::PaneAgentTurnEvent {
+                pane_id: None,
+                since_seq: None,
+            },
+            "test",
+            0,
+            &api_tx,
+            &event_hub,
+            event_hub.current_sequence(),
+        )
+        .unwrap();
+        assert!(live.poll_batch(&api_tx, &event_hub).unwrap().is_empty());
+        event_hub.push(event("w1:p2", 6));
+        assert_eq!(live.poll_batch(&api_tx, &event_hub).unwrap().len(), 1);
     }
 
     #[test]

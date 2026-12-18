@@ -112,6 +112,7 @@ fn is_routine_api_method(method: &str) -> bool {
             | "tab.list"
             | "pane.report_agent"
             | "pane.report_agent_session"
+            | "pane.report_turn_event"
             | "pane.report_metadata"
     )
 }

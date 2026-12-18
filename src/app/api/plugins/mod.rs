@@ -3494,6 +3494,7 @@ action = "missing"
                 agent_session_id: None,
                 agent_session_path: None,
                 resume_argv: None,
+                turn_events: false,
             },
         );
 

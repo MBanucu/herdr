@@ -823,7 +823,13 @@ Tab event subscriptions include `tab.created`, `tab.closed`, `tab.focused`,
 that workspace.
 Pane event subscriptions include `pane.created`, `pane.updated`, `pane.closed`, `pane.focused`,
 `pane.moved`, `pane.exited`, `pane.agent_detected`,
-`pane.output_matched`, `pane.agent_status_changed`, and `pane.scroll_changed`.
+`pane.output_matched`, `pane.agent_status_changed`, `pane.scroll_changed`, and
+`pane.agent_turn_event`.
+`pane.agent_turn_event` delivers typed agent turn events reported with
+`pane.report_turn_event` (`source`, `agent`, `event`, `turn_id`, `seq`, and
+optional `kind`/`outcome`/`message`, plus `pane_id` and `workspace_id`).
+Scope it with `pane_id`, or omit `pane_id` for all panes; add `since_seq` to
+replay retained events whose agent `seq` is greater than it.
 `pane.focused` also reports manual pane selection changes from any client attached
 to this server. It does not move other clients' views, and its payload does not
 identify the client. Selecting an already-selected pane does not emit it again.

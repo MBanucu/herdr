@@ -10,11 +10,11 @@ use crate::api::schema::{
     PaneNeighborParams, PaneNeighborResult, PaneProcessInfo, PaneProcessInfoParams,
     PaneProcessInfoProcess, PaneReadParams, PaneReadResult, PaneReleaseAgentParams,
     PaneRenameParams, PaneReportAgentParams, PaneReportAgentSessionParams,
-    PaneReportMetadataParams, PaneResizeParams, PaneResizeReason, PaneResizeResult,
-    PaneScrollParams, PaneSelectionReadParams, PaneSendInputParams, PaneSendKeysParams,
-    PaneSendTextParams, PaneSplitParams, PaneSwapParams, PaneSwapReason, PaneSwapResult,
-    PaneTarget, PaneTextPoint, PaneTextRange, PaneZoomMode, PaneZoomParams, PaneZoomReason,
-    PaneZoomResult, ResponseResult,
+    PaneReportMetadataParams, PaneReportTurnEventParams, PaneResizeParams, PaneResizeReason,
+    PaneResizeResult, PaneScrollParams, PaneSelectionReadParams, PaneSendInputParams,
+    PaneSendKeysParams, PaneSendTextParams, PaneSplitParams, PaneSwapParams, PaneSwapReason,
+    PaneSwapResult, PaneTarget, PaneTextPoint, PaneTextRange, PaneZoomMode, PaneZoomParams,
+    PaneZoomReason, PaneZoomResult, ResponseResult, TurnEventKind, TurnEventRecord,
 };
 use crate::app::actions::{PaneZoomCommand, PaneZoomNoopReason};
 use crate::app::App;
@@ -1583,6 +1583,13 @@ impl App {
             message: params.message,
             seq: params.seq,
         });
+        if params.turn_events && report_is_newer {
+            if let Some(terminal) = self.pane_terminal_mut(ws_idx, pane_id) {
+                terminal
+                    .turn_events
+                    .declare_capability(&params.source, &agent_label);
+            }
+        }
         let applied =
             report_is_newer && self.session_report_applied(ws_idx, pane_id, session_ref.as_ref());
         self.report_agent_resume(
@@ -1594,6 +1601,96 @@ impl App {
             params.seq.filter(|_| applied),
             applied.then_some(params.resume_argv).flatten(),
         )
+    }
+
+    pub(super) fn handle_pane_report_turn_event(
+        &mut self,
+        id: String,
+        params: PaneReportTurnEventParams,
+    ) -> String {
+        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        let Some(agent_label) = normalize_reported_agent_label(&params.agent) else {
+            return invalid_agent(id);
+        };
+        let source = params.source.trim().to_string();
+        let turn_id = params.turn_id.trim().to_string();
+        if source.is_empty() || turn_id.is_empty() || turn_id.chars().count() > 128 {
+            return encode_error(
+                id,
+                "invalid_turn_event",
+                "turn event requires a non-empty source and a turn_id of at most 128 characters",
+            );
+        }
+        let kind_ok = match params.event {
+            TurnEventKind::TurnBlocked => params.kind.is_some(),
+            _ => params.kind.is_none(),
+        };
+        let outcome_ok = match params.event {
+            TurnEventKind::TurnCompleted => params.outcome.is_some(),
+            _ => params.outcome.is_none(),
+        };
+        if !kind_ok || !outcome_ok {
+            return encode_error(
+                id,
+                "invalid_turn_event",
+                "kind is required exactly for turn_blocked; outcome is required exactly for turn_completed",
+            );
+        }
+        let record = TurnEventRecord {
+            source: source.clone(),
+            agent: agent_label.clone(),
+            event: params.event,
+            turn_id,
+            seq: params.seq,
+            kind: params.kind,
+            outcome: params.outcome,
+            message: params
+                .message
+                .map(|message| message.trim().to_string())
+                .filter(|message| !message.is_empty()),
+        };
+        let Some(public_pane_id) = self.public_pane_id(ws_idx, pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        let workspace_id = self.public_workspace_id(ws_idx);
+        let Some(terminal) = self.pane_terminal_mut(ws_idx, pane_id) else {
+            return pane_not_found(id, &params.pane_id);
+        };
+        // Preserve the reporter's session identity when deriving snapshot
+        // state below; a turn event carries no session ref of its own.
+        let session_ref = terminal
+            .hook_authority
+            .as_ref()
+            .filter(|authority| authority.source == source && authority.agent_label == agent_label)
+            .and_then(|authority| authority.session_ref.clone());
+        if !terminal.turn_events.apply(record.clone()) {
+            // Stale/duplicate seq: idempotent no-op, nothing emitted.
+            return encode_success(id, ResponseResult::Ok {});
+        }
+        self.emit_event(EventEnvelope {
+            event: EventKind::PaneAgentTurnEvent,
+            data: EventData::PaneAgentTurnEvent {
+                pane_id: public_pane_id,
+                workspace_id,
+                record: record.clone(),
+            },
+        });
+        // Keep the state-snapshot plane coherent under the shared seq:
+        // accepted/started/resumed -> working, blocked -> blocked,
+        // completed -> idle (done while unseen). A newer state report from
+        // the same source still wins via the shared seq check.
+        self.handle_internal_event(crate::events::AppEvent::HookStateReported {
+            pane_id,
+            session_ref,
+            source,
+            agent_label,
+            state: crate::turn_events::implied_agent_state(record.event),
+            message: record.message,
+            seq: Some(record.seq),
+        });
+        encode_success(id, ResponseResult::Ok {})
     }
 
     pub(super) fn handle_pane_report_agent_session(
@@ -1663,6 +1760,16 @@ impl App {
     ) -> Option<&crate::terminal::TerminalState> {
         let pane = self.state.workspaces.get(ws_idx)?.pane_state(pane_id)?;
         self.state.terminals.get(&pane.attached_terminal_id)
+    }
+
+    fn pane_terminal_mut(
+        &mut self,
+        ws_idx: usize,
+        pane_id: crate::layout::PaneId,
+    ) -> Option<&mut crate::terminal::TerminalState> {
+        let pane = self.state.workspaces.get(ws_idx)?.pane_state(pane_id)?;
+        let terminal_id = pane.attached_terminal_id.clone();
+        self.state.terminals.get_mut(&terminal_id)
     }
 
     fn report_agent_resume(

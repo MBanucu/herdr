@@ -6,7 +6,10 @@ use crate::cli::pane::bindings as binding;
 use crate::cli::projection::{Field, Input};
 
 use super::agents::AgentSessionInfo;
-use super::common::{AgentStatus, PaneAgentState, ReadFormat, ReadSource, SplitDirection};
+use super::common::{
+    AgentStatus, PaneAgentState, ReadFormat, ReadSource, SplitDirection, TurnBlockedKind,
+    TurnEventKind, TurnOutcome,
+};
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, Default,
@@ -419,6 +422,29 @@ crate::cli::projection::cli_params! {
         /// first element must be a plain command name.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub resume_argv: Option<Vec<String>> => Field::new(None).input(binding::resume()),
+        /// Declare that this agent reports typed turn events via
+        /// `pane.report_turn_event`, enabling exact `agent prompt --wait`.
+        #[serde(default, skip_serializing_if = "super::is_false")]
+        pub turn_events: bool => Field::new(false).input(binding::boolean("turn-events", true)
+            .help("Declare typed turn-event reporting (exact prompt --wait)")),
+    }
+}
+
+crate::cli::projection::cli_params! {
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+    pub struct PaneReportTurnEventParams => PaneReportTurnEventProjection {
+        pub pane_id: String => Field::new(String::new()).input(binding::pane_id()),
+        pub source: String => Field::new(String::new()).input(binding::source()),
+        pub agent: String => Field::new(String::new()).input(binding::text("agent", "LABEL").required()),
+        pub event: TurnEventKind => Field::new(TurnEventKind::TurnStarted).input(binding::turn_event()),
+        pub turn_id: String => Field::new(String::new()).input(binding::text("turn-id", "ID").required()),
+        pub seq: u64 => Field::new(0).input(binding::required_seq()),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub kind: Option<TurnBlockedKind> => Field::new(None).input(binding::turn_blocked_kind()),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub outcome: Option<TurnOutcome> => Field::new(None).input(binding::turn_outcome()),
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub message: Option<String> => Field::new(None).input(binding::optional_text("message", "TEXT")),
     }
 }
 

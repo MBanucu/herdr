@@ -5,7 +5,8 @@ use clap::{ArgMatches, Command};
 use crate::api::schema::panes::*;
 use crate::api::schema::{
     Method, OutputMatch, PaneAgentState, PaneDirection, PaneTarget, PaneWaitForOutputParams,
-    ReadFormat, ReadSource, Request, SplitDirection, READ_FORMATS, READ_SOURCES,
+    ReadFormat, ReadSource, Request, SplitDirection, TurnBlockedKind, TurnEventKind, TurnOutcome,
+    READ_FORMATS, READ_SOURCES,
 };
 pub(crate) use crate::cli::projection::parse_choice;
 use crate::cli::projection::{choices, choices_where, Choice};
@@ -30,6 +31,61 @@ const STATES: &[Choice<PaneAgentState>] = &[
     Choice::new("blocked", PaneAgentState::Blocked),
     Choice::new("unknown", PaneAgentState::Unknown),
 ];
+
+pub(crate) const TURN_EVENTS: &[Choice<TurnEventKind>] = &[
+    Choice::new("prompt_accepted", TurnEventKind::PromptAccepted),
+    Choice::new("turn_started", TurnEventKind::TurnStarted),
+    Choice::new("turn_blocked", TurnEventKind::TurnBlocked),
+    Choice::new("turn_resumed", TurnEventKind::TurnResumed),
+    Choice::new("turn_completed", TurnEventKind::TurnCompleted),
+];
+pub(crate) const TURN_BLOCKED_KINDS: &[Choice<TurnBlockedKind>] = &[
+    Choice::new("question", TurnBlockedKind::Question),
+    Choice::new("permission", TurnBlockedKind::Permission),
+    Choice::new("auth", TurnBlockedKind::Auth),
+];
+pub(crate) const TURN_OUTCOMES: &[Choice<TurnOutcome>] = &[
+    Choice::new("done", TurnOutcome::Done),
+    Choice::new("error", TurnOutcome::Error),
+    Choice::new("cancelled", TurnOutcome::Cancelled),
+];
+
+pub(crate) fn turn_event() -> Input<TurnEventKind> {
+    Input::value("event", "EVENT", |slot, value| {
+        *slot = parse_choice(TURN_EVENTS, "turn event", value)?;
+        Ok(())
+    })
+    .required()
+    .configure(|arg| choices(arg, TURN_EVENTS))
+    .help("Typed turn event to report")
+}
+
+pub(crate) fn turn_blocked_kind() -> Input<Option<TurnBlockedKind>> {
+    Input::value("kind", "KIND", |slot, value| {
+        *slot = Some(parse_choice(TURN_BLOCKED_KINDS, "blocked kind", value)?);
+        Ok(())
+    })
+    .configure(|arg| choices(arg, TURN_BLOCKED_KINDS))
+    .help("Why the turn is blocked (required for turn_blocked)")
+}
+
+pub(crate) fn turn_outcome() -> Input<Option<TurnOutcome>> {
+    Input::value("outcome", "OUTCOME", |slot, value| {
+        *slot = Some(parse_choice(TURN_OUTCOMES, "turn outcome", value)?);
+        Ok(())
+    })
+    .configure(|arg| choices(arg, TURN_OUTCOMES))
+    .help("How the turn ended (required for turn_completed)")
+}
+
+pub(crate) fn required_seq() -> Input<u64> {
+    Input::value("seq", "N", |slot, value| {
+        *slot = crate::cli::parse_u64_flag("--seq", value)?;
+        Ok(())
+    })
+    .required()
+    .help("Monotonic seq shared with report-agent for this source")
+}
 
 pub(crate) fn state() -> Input<PaneAgentState> {
     Input::value("state", "STATE", |slot, value| {
@@ -710,6 +766,18 @@ pub(super) const LEAVES: &[Leaf] = &[
         },
     },
     Leaf {
+        name: "report-turn-event",
+        about: "Report a typed agent turn event",
+        id: "cli:request",
+        output: Output::Quiet,
+        arguments: PaneReportTurnEventProjection::arguments,
+        method: |matches| {
+            let mut params = PaneReportTurnEventProjection::from_matches(matches)?;
+            params.source = super::source(params.source)?;
+            Ok(Method::PaneReportTurnEvent(params))
+        },
+    },
+    Leaf {
         name: "release-agent",
         about: "Release pane agent lifecycle authority",
         id: "cli:request",
@@ -747,5 +815,8 @@ mod choice_tests {
         assert_choices_cover_api_enum(super::SPLITS);
         assert_choices_cover_api_enum(super::RIGHT_CLICK);
         assert_choices_cover_api_enum(super::STATES);
+        assert_choices_cover_api_enum(super::TURN_EVENTS);
+        assert_choices_cover_api_enum(super::TURN_BLOCKED_KINDS);
+        assert_choices_cover_api_enum(super::TURN_OUTCOMES);
     }
 }

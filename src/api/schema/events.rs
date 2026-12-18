@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::common::{AgentStatus, ReadSource};
+use super::common::{AgentStatus, ReadSource, TurnEventRecord};
 use super::panes::{PaneInfo, PaneReadResult, PaneScrollInfo};
 use super::tabs::TabInfo;
 use super::workspaces::WorkspaceInfo;
@@ -80,6 +80,15 @@ pub enum Subscription {
     },
     #[serde(rename = "pane.scroll_changed")]
     PaneScrollChanged { pane_id: String },
+    /// Typed agent turn events. Omit `pane_id` for all panes; `since_seq`
+    /// replays retained events whose agent seq is greater than it.
+    #[serde(rename = "pane.agent_turn_event")]
+    PaneAgentTurnEvent {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pane_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since_seq: Option<u64>,
+    },
     #[serde(rename = "layout.updated")]
     LayoutUpdated {},
 }
@@ -217,6 +226,7 @@ pub enum EventKind {
     PaneExited,
     PaneAgentDetected,
     PaneAgentStatusChanged,
+    PaneAgentTurnEvent,
     LayoutUpdated,
 }
 
@@ -248,6 +258,7 @@ impl EventKind {
             EventKind::PaneExited => "pane.exited",
             EventKind::PaneAgentDetected => "pane.agent_detected",
             EventKind::PaneAgentStatusChanged => "pane.agent_status_changed",
+            EventKind::PaneAgentTurnEvent => "pane.agent_turn_event",
             EventKind::LayoutUpdated => "layout.updated",
         }
     }
@@ -280,6 +291,7 @@ pub const KNOWN_EVENT_KINDS: &[EventKind] = &[
     EventKind::PaneExited,
     EventKind::PaneAgentDetected,
     EventKind::PaneAgentStatusChanged,
+    EventKind::PaneAgentTurnEvent,
     EventKind::LayoutUpdated,
 ];
 
@@ -549,6 +561,12 @@ pub enum EventData {
         display_agent: Option<String>,
         #[serde(default, skip_serializing_if = "HashMap::is_empty")]
         state_labels: HashMap<String, String>,
+    },
+    PaneAgentTurnEvent {
+        pane_id: String,
+        workspace_id: String,
+        #[serde(flatten)]
+        record: TurnEventRecord,
     },
     LayoutUpdated {
         layout: super::panes::PaneLayoutSnapshot,
