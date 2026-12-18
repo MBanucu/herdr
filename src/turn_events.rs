@@ -27,12 +27,22 @@ pub struct TurnEventTracker {
     outcome: Option<TurnOutcome>,
     message: Option<String>,
     session_ready: bool,
+    /// Capable reporter seen, but neither `session_ready` nor a turn
+    /// lifecycle event yet: Working -> Idle in this window is startup
+    /// (loading), not finished work, however the state reports order
+    /// (observed idle -> working -> idle -> session_ready).
+    awaiting_readiness: bool,
     last_seq_by_source: HashMap<String, u64>,
     recent: VecDeque<TurnEventRecord>,
 }
 
 impl TurnEventTracker {
     pub fn declare_capability(&mut self, source: &str, agent: &str) {
+        if self.capable_source.as_deref() != Some(source) {
+            // First declaration (or a different reporter took the pane):
+            // no readiness/turn evidence from this source yet.
+            self.awaiting_readiness = self.phase != Some(TurnPhase::Completed);
+        }
         if self.capable_source.as_deref() != Some(source) && self.turn_id.is_some() {
             // A different reporter took the pane; the old turn is not its.
             self.turn_id = None;
@@ -64,6 +74,12 @@ impl TurnEventTracker {
         self.declare_capability(&record.source, &record.agent);
         self.message = record.message.clone();
         self.session_ready = record.event == TurnEventKind::SessionReady;
+        // Readiness or any turn lifecycle evidence ends the startup
+        // window; turn_blocked alone does not (a login/auth gate
+        // resolving to idle is still readiness, not completion).
+        if !matches!(record.event, TurnEventKind::TurnBlocked) {
+            self.awaiting_readiness = false;
+        }
         if record.event != TurnEventKind::SessionReady {
             self.turn_id = Some(record.turn_id.clone());
         }
@@ -108,6 +124,10 @@ impl TurnEventTracker {
 
     pub fn session_ready(&self) -> bool {
         self.session_ready
+    }
+
+    pub fn awaiting_readiness(&self) -> bool {
+        self.awaiting_readiness
     }
 
     pub fn has_completed_turn(&self) -> bool {

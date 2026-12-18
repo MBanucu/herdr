@@ -3490,11 +3490,12 @@ mod tests {
             .terminals
             .get_mut(&terminal_id)
             .unwrap()
-            .turn_events
-            .declare_capability("freebuff", "freebuff");
+            .declare_turn_capability("freebuff", "freebuff");
 
-        // Startup reports Working (loading) then Idle (ready) with no turn:
-        // that first Idle is readiness, not finished work.
+        // Observed startup ordering (herdr.12 phone test): an initial
+        // Idle, then Working (starting), then Idle, and only then
+        // session_ready. The initial Idle must not clear startup
+        // suppression: no Finished/completion before readiness.
         let mut seq = 0;
         let mut report = |state: &mut AppState, agent_state: AgentState| {
             seq += 1;
@@ -3509,20 +3510,49 @@ mod tests {
                     session_ref: None,
                 })
                 .pop()
-                .expect("state update")
         };
-        report(&mut state, AgentState::Working);
-        let startup_idle = report(&mut state, AgentState::Idle);
+        // Initial Idle may produce no pane update (already the
+        // detection-fallback state); it still reaches the terminal.
+        let _ = report(&mut state, AgentState::Idle);
+        let _ = report(&mut state, AgentState::Working);
+        let startup_idle = report(&mut state, AgentState::Idle).expect("state update");
         assert!(startup_idle.suppress_completion);
         assert!(state.workspaces[1].panes[&pane_id].seen);
         assert!(state.toast.is_none());
         assert!(state.terminals[&terminal_id]
             .last_agent_completion_seq
             .is_none());
+        // session_ready arrives after that Idle; its derived Idle is
+        // likewise readiness, not completion.
+        {
+            let terminal = state.terminals.get_mut(&terminal_id).unwrap();
+            assert!(terminal
+                .turn_events
+                .apply(crate::api::schema::TurnEventRecord {
+                    source: "freebuff".into(),
+                    agent: "freebuff".into(),
+                    event: crate::api::schema::TurnEventKind::SessionReady,
+                    turn_id: String::new(),
+                    seq: 4,
+                    kind: None,
+                    outcome: None,
+                    message: None,
+                },));
+            terminal.apply_session_ready("freebuff");
+        }
+        // Derived Idle after session_ready: no state change, so no
+        // pane update (and no completion) is expected.
+        if let Some(ready_idle) = report(&mut state, AgentState::Idle) {
+            assert!(ready_idle.suppress_completion);
+        }
+        assert!(state.toast.is_none());
+        assert!(state.terminals[&terminal_id]
+            .last_agent_completion_seq
+            .is_none());
 
         // A genuine turn after readiness still finishes.
-        report(&mut state, AgentState::Working);
-        let finished = report(&mut state, AgentState::Idle);
+        let _ = report(&mut state, AgentState::Working);
+        let finished = report(&mut state, AgentState::Idle).expect("state update");
         assert!(!finished.suppress_completion);
         assert!(!state.workspaces[1].panes[&pane_id].seen);
         assert!(matches!(

@@ -311,23 +311,25 @@ impl TerminalState {
     }
 
     pub(crate) fn declare_turn_capability(&mut self, source: &str, agent_label: &str) {
-        // First capability declaration before any Idle: the agent may still
-        // be starting up (Working = loading), even if OSC/process detection
-        // arrived first and never armed acquisition.
-        if !self.turn_events.is_capable()
-            && self.state != AgentState::Idle
-            && !self.turn_events.has_completed_turn()
-        {
+        self.turn_events.declare_capability(source, agent_label);
+        // Capable reporter with no readiness/turn evidence yet may still
+        // be starting up (Working = loading), even if an initial Idle
+        // (detection fallback) arrived first and cleared acquisition.
+        if self.turn_events.awaiting_readiness() {
             self.agent_process_acquisition_pending = true;
         }
-        self.turn_events.declare_capability(source, agent_label);
     }
 
     pub(crate) fn finish_agent_process_acquisition(&mut self) -> bool {
         let reached_idle = self.agent_process_acquisition_pending && self.state == AgentState::Idle;
-        // Turn-capable agents report Working while starting up; their first
-        // Idle is readiness unless a turn actually completed.
-        let suppress_completion = reached_idle
+        // Turn-capable agents report Working while starting up; Idle
+        // before session_ready / any turn event is readiness, not
+        // finished work — even when an initial Idle already cleared
+        // acquisition (idle -> working -> idle -> session_ready).
+        // awaiting_readiness persists across that initial Idle; only
+        // session_ready or turn lifecycle evidence clears it.
+        let suppress_completion = (reached_idle || self.turn_events.awaiting_readiness())
+            && self.state == AgentState::Idle
             && self.recent_agent_process_exit.is_none()
             && !self.turn_events.has_completed_turn();
         if reached_idle {
