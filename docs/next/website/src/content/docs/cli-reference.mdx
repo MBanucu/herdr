@@ -56,6 +56,7 @@ herdr machine list
 herdr machine add workbox
 herdr machine add workbox --label "Build machine"
 herdr machine add --socket ~/.config/herdr-muse/herdr.sock --label muse
+herdr machine add --label bridge --command socat - UNIX-CONNECT:/run/herdr/herdr-client.sock
 herdr machine rename <profile-id> --label "New name"
 herdr machine disable <profile-id>
 herdr machine enable <profile-id>
@@ -66,13 +67,15 @@ In an interactive terminal, `machine add` discovers running sessions and lets yo
 
 `machine add` checks the remote installation's capabilities, installs or updates with approval only when needed, and starts the requested session's background server before saving. Compatible release versions do not need to match. Run setup in an interactive terminal when installation or restart approval is required; failed or cancelled setup does not save a profile. Replacing a running server requires explicit approval with a default answer of No, and stops its pane processes. `machine add` never enables experimental handoff implicitly.
 
-Changes apply automatically to open local Herdr clients, normally within a second. Added or enabled machines connect in the background; renaming does not reconnect. Removing or disabling disconnects only that machine and leaves its remote sessions running. Removing the machine you are viewing returns to Local, or shows Local as unavailable until it reconnects. Each profile stores an opaque ID, label, enabled state, and either an SSH target with explicit remote session or an absolute API socket path, in client state. Herdr does not store passwords, private keys, or other SSH credentials.
+Changes apply automatically to open local Herdr clients, normally within a second. Added or enabled machines connect in the background; renaming does not reconnect. Removing or disabling disconnects only that machine and leaves its remote sessions running. Removing the machine you are viewing returns to Local, or shows Local as unavailable until it reconnects. Each profile stores an opaque ID, label, enabled state, and an SSH target with explicit remote session, an absolute API socket path, or a command argv, in client state. Herdr does not store passwords, private keys, or other SSH credentials.
 
 Adding a socket machine with `--socket <api-socket-path>` only saves the profile; the socket does not need to exist yet, open clients reconnect when it appears, and Herdr does not create or manage any forward. The client socket is derived next to the API socket, so forward both sockets of the pair.
 
-Use `herdr machine status [<label-or-id>] [--json]` for fresh, noninteractive SSH, socket, and remote Herdr checks. `reachable` describes this check, not a TUI's current connection. Use `herdr machine reconnect <label-or-id>` in a terminal for SSH authentication and verification; it does not install or update Herdr. Open clients retry failed connections within 30 seconds. Clicking `! auth` or `! error` retries the connection; a failed attempt shows the latest error and CLI guidance; collapsed sidebars show `!`. See [Recovering SSH authentication](/docs/connecting-machines/#recovering-ssh-authentication) for platform limits. For remote setup, use `herdr --remote workbox`, adding `--session <name>` only for a named session.
+Adding a command machine with `--command <command> [args...]` saves everything after `--command` as the argv (put `--label` before it), executed directly without a shell per connection and killed when the connection ends. The command bridges the client protocol over stdin/stdout; for `--machine` commands and `machine status` it is spawned expecting the API protocol, with `HERDR_BRIDGE_KIND` set to `client` or `api` accordingly. Its stderr is captured for diagnostics, never mixed into the protocol stream.
 
-Workspace, tab, pane IDs, and agent names belong to a single server. Selecting a machine in the UI does not retarget CLI commands. Use the global **prefix** `--machine <label-or-id>` to route API commands to a saved SSH or socket machine:
+Use `herdr machine status [<label-or-id>] [--json]` for fresh, noninteractive SSH, socket, command, and remote Herdr checks. `reachable` describes this check, not a TUI's current connection. Use `herdr machine reconnect <label-or-id>` in a terminal for SSH authentication and verification; it does not install or update Herdr. Open clients retry failed connections within 30 seconds. Clicking `! auth` or `! error` retries the connection; a failed attempt shows the latest error and CLI guidance; collapsed sidebars show `!`. See [Recovering SSH authentication](/docs/connecting-machines/#recovering-ssh-authentication) for platform limits. For remote setup, use `herdr --remote workbox`, adding `--session <name>` only for a named session.
+
+Workspace, tab, pane IDs, and agent names belong to a single server. Selecting a machine in the UI does not retarget CLI commands. Use the global **prefix** `--machine <label-or-id>` to route API commands to a saved SSH, socket, or command machine:
 
 ```bash
 herdr --machine "Build machine" agent list
