@@ -495,8 +495,29 @@ impl ChildExitReason {
 
 #[cfg(unix)]
 pub(crate) use unix_common::{
-    classify_child_exit, poll_fd_readable, read_fd, shared_ssh_control_path,
+    classify_child_exit, lock_file_exclusive, lock_file_shared, poll_fd_readable, read_fd,
+    shared_ssh_control_path, try_lock_file_exclusive, unlock_file,
 };
+#[cfg(not(unix))]
+pub(crate) fn lock_file_exclusive(file: &std::fs::File) -> std::io::Result<()> {
+    file.lock()
+}
+#[cfg(not(unix))]
+pub(crate) fn lock_file_shared(file: &std::fs::File) -> std::io::Result<()> {
+    file.lock_shared()
+}
+#[cfg(not(unix))]
+pub(crate) fn unlock_file(file: &std::fs::File) -> std::io::Result<()> {
+    file.unlock()
+}
+#[cfg(not(unix))]
+pub(crate) fn try_lock_file_exclusive(file: &std::fs::File) -> std::io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(std::fs::TryLockError::Error(err)) => Err(err),
+    }
+}
 
 // Tests inject their own probe because the recorded hangup is process-global.
 #[cfg_attr(test, allow(dead_code))]
