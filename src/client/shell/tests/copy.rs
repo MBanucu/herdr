@@ -1633,7 +1633,7 @@ fn navigator_grouping_keeps_snapshot_order_with_interleaved_tabs_and_panes() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let remote = SavedSshEndpoint::new("Remote", "dev@example.invalid", "test").unwrap();
     let remote_id = ClientEndpointId::Ssh(remote.id.clone());
-    state.set_endpoint_catalog(&[remote], &[]);
+    state.set_endpoint_catalog(&[TransportProfile::Ssh(remote)]);
     state.set_endpoint_status(&remote_id, ClientEndpointStatus::Online);
     state.set_endpoint_snapshot(&remote_id, Box::new(snapshot.clone()));
     state.set_snapshot(Box::new(snapshot));

@@ -660,7 +660,10 @@ fn main() -> io::Result<()> {
                 "herdr channel <subcommand>",
                 "Manage the stable or preview update channel",
             ),
-            ("herdr machine <subcommand>", "Manage saved SSH and socket machines"),
+            (
+                "herdr machine <subcommand>",
+                "Manage saved SSH and socket machines",
+            ),
             (
                 "herdr api <subcommand>",
                 "Inspect socket API metadata and live runtime state",

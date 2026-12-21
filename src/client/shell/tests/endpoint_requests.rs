@@ -99,7 +99,7 @@ fn add_remote(state: &mut ClientShellState) -> ClientEndpointId {
         enabled: true,
     };
     let remote = ClientEndpointId::Ssh(profile.id.clone());
-    state.set_endpoint_catalog(&[profile], &[]);
+    state.set_endpoint_catalog(&[TransportProfile::Ssh(profile)]);
     state.set_endpoint_status(&remote, ClientEndpointStatus::Online);
     let mut projection = snapshot();
     projection.boot_id = "remote-boot".into();

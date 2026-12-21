@@ -2,42 +2,19 @@ use std::cell::RefCell;
 use std::io;
 
 use crate::api::client::{ApiClient, ConnectionTarget};
-use crate::client::endpoint::{EndpointCatalog, SavedSocketEndpoint, SavedSshEndpoint};
+use crate::client::endpoint::{EndpointCatalog, TransportProfile};
+#[cfg(test)]
+use crate::client::endpoint::{SavedSocketEndpoint, SavedSshEndpoint};
 
 thread_local! {
     // CLI dispatch is synchronous. Scope routing to this command, never the runtime or TUI.
     static TARGET: RefCell<Option<MachineTarget>> = const { RefCell::new(None) };
 }
 
-/// A saved machine resolved for one CLI command, of either transport kind.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ResolvedMachine {
-    Ssh(SavedSshEndpoint),
-    Socket(SavedSocketEndpoint),
-}
-
-impl ResolvedMachine {
-    pub(super) fn id(&self) -> &str {
-        match self {
-            Self::Ssh(profile) => profile.id.as_str(),
-            Self::Socket(profile) => profile.id.as_str(),
-        }
-    }
-
-    pub(super) fn label(&self) -> &str {
-        match self {
-            Self::Ssh(profile) => &profile.label,
-            Self::Socket(profile) => &profile.label,
-        }
-    }
-
-    pub(super) fn enabled(&self) -> bool {
-        match self {
-            Self::Ssh(profile) => profile.enabled,
-            Self::Socket(profile) => profile.enabled,
-        }
-    }
-}
+/// A saved machine resolved for one CLI command. Routing talks to the
+/// transport provider interface only; the one SSH-specific path left is
+/// its API bridge with stale-metadata recovery.
+pub(super) type ResolvedMachine = TransportProfile;
 
 struct MachineTarget {
     profile: ResolvedMachine,
@@ -103,10 +80,8 @@ pub(super) fn api_client() -> io::Result<ApiClient> {
         if let Some(client) = &target.client_override {
             return Ok(client.clone());
         }
-        if let ResolvedMachine::Socket(profile) = &target.profile {
-            return Ok(ApiClient::for_target(ConnectionTarget::SocketPath(
-                profile.path.clone(),
-            )));
+        if let Some(path) = target.profile.direct_api_socket() {
+            return Ok(ApiClient::for_target(ConnectionTarget::SocketPath(path)));
         }
         let ResolvedMachine::Ssh(profile) = &target.profile else {
             return Err(io::Error::other("machine bridge unavailable"));
@@ -205,17 +180,21 @@ pub(super) fn remote_error(error: io::Error) -> io::Error {
             .as_ref()
             .and_then(|bridge| bridge.reported_failure())
             .unwrap_or(error);
-        let context = match &target.profile {
-            ResolvedMachine::Ssh(profile) => {
-                format!("machine '{}' (session {})", profile.label, profile.session)
-            }
-            ResolvedMachine::Socket(profile) => {
-                format!(
-                    "machine '{}' (socket {})",
-                    profile.label,
-                    profile.path.display()
-                )
-            }
+        let context = if target.profile.session_description().is_empty() {
+            format!("machine '{}'", target.profile.label())
+        } else if target.profile.kind() == "ssh" {
+            format!(
+                "machine '{}' (session {})",
+                target.profile.label(),
+                target.profile.session_description()
+            )
+        } else {
+            format!(
+                "machine '{}' ({} {})",
+                target.profile.label(),
+                target.profile.kind(),
+                target.profile.target_description()
+            )
         };
         io::Error::new(error.kind(), format!("{context}: {error}"))
     })
@@ -223,10 +202,13 @@ pub(super) fn remote_error(error: io::Error) -> io::Error {
 
 pub(super) fn restart_guidance() -> String {
     TARGET.with(|target| match target.borrow().as_ref() {
-        Some(target) => match &target.profile {
-            ResolvedMachine::Ssh(profile) => format!("Update Herdr and restart the server on machine '{}' (session {}). Stopping the server exits its pane processes.", profile.label, profile.session),
-            ResolvedMachine::Socket(profile) => format!("Update Herdr and restart the server behind socket machine '{}' ({}). Stopping the server exits its pane processes.", profile.label, profile.path.display()),
-        },
+        Some(target) => {
+            if target.profile.kind() == "ssh" {
+                format!("Update Herdr and restart the server on machine '{}' (session {}). Stopping the server exits its pane processes.", target.profile.label(), target.profile.session_description())
+            } else {
+                format!("Update Herdr and restart the server behind {} machine '{}' ({}). Stopping the server exits its pane processes.", target.profile.kind(), target.profile.label(), target.profile.target_description())
+            }
+        }
         None => crate::session::active_restart_after_update_guidance(),
     })
 }
@@ -234,11 +216,10 @@ pub(super) fn restart_guidance() -> String {
 pub(super) fn remote_identity() -> Option<(String, String)> {
     TARGET.with(|target| {
         target.borrow().as_ref().map(|target| {
-            let session = match &target.profile {
-                ResolvedMachine::Ssh(profile) => profile.session.clone(),
-                ResolvedMachine::Socket(profile) => profile.path.display().to_string(),
-            };
-            (target.profile.id().to_owned(), session)
+            (
+                target.profile.profile_id().to_string(),
+                target.profile.session_description(),
+            )
         })
     })
 }
@@ -321,33 +302,18 @@ pub(super) fn resolve_machine(
     catalog: &EndpointCatalog,
     selector: &str,
 ) -> Result<ResolvedMachine, String> {
-    let by_id = catalog
-        .ssh
+    let profiles = catalog.profiles();
+    let by_id = profiles
         .iter()
-        .find(|profile| profile.id.as_str() == selector)
-        .map(|profile| ResolvedMachine::Ssh(profile.clone()))
-        .or_else(|| {
-            catalog
-                .socket
-                .iter()
-                .find(|profile| profile.id.as_str() == selector)
-                .map(|profile| ResolvedMachine::Socket(profile.clone()))
-        });
+        .find(|profile| profile.profile_id().as_str() == selector)
+        .cloned();
     let profile = match by_id {
         Some(profile) => profile,
         None => {
-            let mut matches = catalog
-                .ssh
+            let mut matches = profiles
                 .iter()
-                .filter(|profile| profile.label == selector)
-                .map(|profile| ResolvedMachine::Ssh(profile.clone()))
-                .chain(
-                    catalog
-                        .socket
-                        .iter()
-                        .filter(|profile| profile.label == selector)
-                        .map(|profile| ResolvedMachine::Socket(profile.clone())),
-                );
+                .filter(|profile| profile.label() == selector)
+                .cloned();
             let profile = matches
                 .next()
                 .ok_or_else(|| format!("unknown machine '{selector}'; use `herdr machine list`"))?;

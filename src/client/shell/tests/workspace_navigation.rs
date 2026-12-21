@@ -361,7 +361,7 @@ fn mouse_clicks_cancel_remote_workspace_navigation() {
 #[test]
 fn single_machine_compact_navigation_includes_visible_collapsed_group_children() {
     let (mut state, _) = navigation_state(grouped_workspaces());
-    state.set_endpoint_catalog(&[], &[]);
+    state.set_endpoint_catalog(&[]);
     state.toggle_collapsed_group(&ClientEndpointId::Local, "repo".into());
     state.sidebar_collapsed = true;
     state.compose(100, 28).unwrap();
@@ -451,9 +451,9 @@ fn foreign_preview_survives_local_updates_and_rejects_stale_enter() {
             "disabled" => {
                 let mut profile = remote_profile();
                 profile.enabled = false;
-                state.set_endpoint_catalog(&[profile], &[]);
+                state.set_endpoint_catalog(&[TransportProfile::Ssh(profile)]);
             }
-            "removed" => state.set_endpoint_catalog(&[], &[]),
+            "removed" => state.set_endpoint_catalog(&[]),
             "deleted" => {
                 remote.revision += 1;
                 remote.workspaces.pop();
@@ -768,13 +768,13 @@ fn pending_navigation_highlight_does_not_survive_identity_changes() {
             "endpoint" => {
                 let profile = remote_profile();
                 let remote = ClientEndpointId::Ssh(profile.id.clone());
-                state.set_endpoint_catalog(&[profile], &[]);
+                state.set_endpoint_catalog(&[TransportProfile::Ssh(profile)]);
                 state.set_endpoint_status(&remote, ClientEndpointStatus::Online);
                 state.set_endpoint_snapshot(&remote, Box::new(snapshot));
                 assert!(state.activate_endpoint_projection(&remote));
                 assert!(state.pending_workspace_highlight.is_none());
                 assert!(state.activate_endpoint_projection(&ClientEndpointId::Local));
-                state.set_endpoint_catalog(&[], &[]);
+                state.set_endpoint_catalog(&[]);
             }
             _ => unreachable!(),
         }

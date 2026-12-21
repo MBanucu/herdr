@@ -34,14 +34,14 @@ pub(super) fn apply_profiles(
     profiles: endpoint::EndpointCatalog,
     now: std::time::Instant,
 ) -> bool {
-    if catalog.ssh == profiles.ssh && catalog.socket == profiles.socket {
+    if catalog.profiles() == profiles.profiles() {
         return false;
     }
     let previous_size = state
         .shell
         .as_ref()
         .map(|shell| shell.surface_size(state.reported_size.0, state.reported_size.1));
-    let retired = supervisors.reconcile_profiles(&profiles.ssh, &profiles.socket, now);
+    let retired = supervisors.reconcile_profiles(&profiles.profiles(), now);
     let active_removed = retired.contains(endpoints.active_id());
     for endpoint_id in retired {
         endpoints.disconnect(&endpoint_id);
@@ -69,7 +69,7 @@ pub(super) fn apply_profiles(
     }
     let pixel_mouse_available = state.pixel_mouse_available();
     if let Some(shell) = state.shell.as_mut() {
-        shell.set_endpoint_catalog(&catalog.ssh, &catalog.socket);
+        shell.set_endpoint_catalog(&catalog.profiles());
         if endpoints.active_surface_available()
             && previous_size
                 != Some(shell.surface_size(state.reported_size.0, state.reported_size.1))
@@ -118,7 +118,7 @@ mod tests {
         let disconnected = Arc::new(AtomicUsize::new(0));
         let mut endpoints =
             EndpointRegistry::new(Transport(disconnected.clone()), 1, Default::default());
-        let mut supervisors = EndpointSupervisors::new(&[], &[], now);
+        let mut supervisors = EndpointSupervisors::new(&[], now);
         let mut commands = endpoint_commands::EndpointCommands::default();
         let mut catalog = EndpointCatalog::default();
         let mut profile = endpoint::SavedSshEndpoint::new("Build", "build", "main").unwrap();
@@ -172,8 +172,8 @@ mod tests {
                     .shell
                     .as_mut()
                     .unwrap()
-                    .set_endpoint_catalog(&catalog.ssh, &catalog.socket);
-                let mut supervisors = EndpointSupervisors::new(&catalog.ssh, &catalog.socket, now);
+                    .set_endpoint_catalog(&catalog.profiles());
+                let mut supervisors = EndpointSupervisors::new(&catalog.profiles(), now);
                 let mut endpoints = EndpointRegistry::empty();
                 let local_disconnects = Arc::new(AtomicUsize::new(0));
                 if local_online {

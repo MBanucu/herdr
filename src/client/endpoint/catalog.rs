@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use super::ProfileId;
+use super::{ProfileId, TransportProfile};
 
 const CATALOG_VERSION: u32 = 1;
 const SELECTION_VERSION: u32 = 1;
@@ -191,14 +191,27 @@ impl EndpointCatalog {
         Self::load_from_path(&catalog_path())
     }
 
-    pub(crate) fn profile_label_exists(&self, label: &str, except: Option<&ProfileId>) -> bool {
+    /// Every saved profile as the unified provider shape core code uses.
+    /// Kind order is catalog order within each kind: SSH, then socket.
+    pub(crate) fn profiles(&self) -> Vec<TransportProfile> {
         self.ssh
             .iter()
-            .any(|profile| profile.label == label && Some(&profile.id) != except)
-            || self
-                .socket
-                .iter()
-                .any(|profile| profile.label == label && Some(&profile.id) != except)
+            .cloned()
+            .map(TransportProfile::Ssh)
+            .chain(self.socket.iter().cloned().map(TransportProfile::Socket))
+            .collect()
+    }
+
+    pub(crate) fn profile_by_id(&self, id: &ProfileId) -> Option<TransportProfile> {
+        self.profiles()
+            .into_iter()
+            .find(|profile| profile.profile_id() == id)
+    }
+
+    pub(crate) fn profile_label_exists(&self, label: &str, except: Option<&ProfileId>) -> bool {
+        self.profiles()
+            .iter()
+            .any(|profile| profile.label() == label && Some(profile.profile_id()) != except)
     }
 
     fn check_new_label(&self, label: &str) -> Result<(), String> {
@@ -217,31 +230,15 @@ impl EndpointCatalog {
         let Some(selected) = &self.selected_profile else {
             return super::ClientEndpointId::Local;
         };
-        if self
-            .socket
-            .iter()
-            .any(|profile| &profile.id == selected && profile.enabled)
-        {
-            super::ClientEndpointId::Socket(selected.clone())
-        } else if self
-            .ssh
-            .iter()
-            .any(|profile| &profile.id == selected && profile.enabled)
-        {
-            super::ClientEndpointId::Ssh(selected.clone())
-        } else {
-            super::ClientEndpointId::Local
+        match self.profile_by_id(selected) {
+            Some(profile) if profile.enabled() => profile.endpoint_id(),
+            _ => super::ClientEndpointId::Local,
         }
     }
 
     fn selected_is_valid(&self, selected: &ProfileId) -> bool {
-        self.ssh
-            .iter()
-            .any(|profile| &profile.id == selected && profile.enabled)
-            || self
-                .socket
-                .iter()
-                .any(|profile| &profile.id == selected && profile.enabled)
+        self.profile_by_id(selected)
+            .is_some_and(|profile| profile.enabled())
     }
 
     fn load_from_paths(catalog_path: &Path, selection_path: &Path) -> Result<Self, String> {
@@ -302,9 +299,9 @@ impl EndpointCatalog {
         }
         let profile = SavedSshEndpoint::new(label, target, session)?;
         if self
-            .socket
+            .profiles()
             .iter()
-            .any(|socket| socket.label == profile.label)
+            .any(|existing| existing.kind() != "ssh" && existing.label() == profile.label)
         {
             return Err(format!(
                 "a machine named '{}' already exists; pass --label to choose another name",
@@ -339,13 +336,16 @@ impl EndpointCatalog {
         label: impl Into<String>,
     ) -> Result<bool, String> {
         let label = label.into();
-        let collides_across_kinds = self.profile_label_exists(&label, Some(id))
-            && (self.socket.iter().any(|profile| &profile.id == id)
-                || self
-                    .socket
-                    .iter()
-                    .any(|profile| profile.label == label && &profile.id != id));
-        if collides_across_kinds {
+        // Renaming may not create a cross-kind duplicate; legacy duplicate
+        // labels within SSH profiles remain possible and ambiguous at
+        // resolve time, preserving existing SSH behaviour.
+        let renaming_kind = self.profile_by_id(id).map(|profile| profile.kind());
+        let collides = self.profiles().iter().any(|profile| {
+            profile.profile_id() != id
+                && profile.label() == label
+                && (renaming_kind != Some("ssh") || profile.kind() != "ssh")
+        });
+        if collides {
             return Err(format!(
                 "a machine named '{label}' already exists; pass --label to choose another name"
             ));
@@ -400,12 +400,8 @@ impl EndpointCatalog {
         true
     }
 
-    pub(crate) fn has_enabled_ssh(&self) -> bool {
-        self.ssh.iter().any(|profile| profile.enabled)
-    }
-
     pub(crate) fn has_enabled_remote(&self) -> bool {
-        self.has_enabled_ssh() || self.socket.iter().any(|profile| profile.enabled)
+        self.profiles().iter().any(|profile| profile.enabled())
     }
 
     pub(crate) fn contains_enabled_target_session(&self, target: &str, session: &str) -> bool {
@@ -454,12 +450,9 @@ impl EndpointCatalog {
             if !ids.insert(profile.id.clone()) {
                 return Err(format!("duplicate endpoint profile id {}", profile.id));
             }
-            if self.ssh.iter().any(|ssh| ssh.label == profile.label)
-                || self
-                    .socket
-                    .iter()
-                    .any(|socket| socket.id != profile.id && socket.label == profile.label)
-            {
+            if self.profiles().iter().any(|existing| {
+                existing.profile_id() != &profile.id && existing.label() == profile.label
+            }) {
                 return Err(format!(
                     "duplicate machine label '{}' across endpoint kinds",
                     profile.label

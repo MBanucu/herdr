@@ -498,7 +498,7 @@ async fn run_client_loop(
         shell.set_host_reports_key_releases(config.host_escape_disambiguation_active);
         shell.set_host_erase_byte(crate::platform::terminal_erase_byte());
         shell.set_graphics_cell_size(initial_cell_width_px, initial_cell_height_px);
-        shell.set_endpoint_catalog(&endpoint_catalog.ssh, &endpoint_catalog.socket);
+        shell.set_endpoint_catalog(&endpoint_catalog.profiles());
         shell.set_endpoint_methods_for(
             &endpoint::ClientEndpointId::Local,
             initial
@@ -640,11 +640,8 @@ async fn run_client_loop(
     } else {
         endpoint::EndpointRegistry::empty()
     };
-    let mut supervisors = endpoint::EndpointSupervisors::new(
-        &endpoint_catalog.ssh,
-        &endpoint_catalog.socket,
-        std::time::Instant::now(),
-    );
+    let mut supervisors =
+        endpoint::EndpointSupervisors::new(&endpoint_catalog.profiles(), std::time::Instant::now());
     if federated {
         supervisors.add_local(
             client_socket_path(),

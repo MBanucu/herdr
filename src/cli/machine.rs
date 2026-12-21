@@ -37,7 +37,7 @@ struct MachineListRow<'a> {
     label: &'a str,
     kind: &'static str,
     target: std::borrow::Cow<'a, str>,
-    session: &'a str,
+    session: String,
     enabled: bool,
     selected: bool,
 }
@@ -73,27 +73,22 @@ fn list(args: &[String]) -> std::io::Result<i32> {
         }
     };
     let catalog = load_catalog()?;
-    let rows = catalog
-        .ssh
+    let profiles = catalog.profiles();
+    let rows = profiles
         .iter()
         .map(|profile| MachineListRow {
-            id: profile.id.as_str(),
-            label: &profile.label,
-            kind: "ssh",
-            target: std::borrow::Cow::Borrowed(&profile.target),
-            session: &profile.session,
-            enabled: profile.enabled,
-            selected: catalog.selected_profile.as_ref() == Some(&profile.id),
+            id: profile.profile_id().as_str(),
+            label: profile.label(),
+            kind: profile.kind(),
+            target: std::borrow::Cow::Owned(profile.target_description()),
+            session: if profile.kind() == "ssh" {
+                profile.session_description()
+            } else {
+                String::new()
+            },
+            enabled: profile.enabled(),
+            selected: catalog.selected_profile.as_ref() == Some(profile.profile_id()),
         })
-        .chain(catalog.socket.iter().map(|profile| MachineListRow {
-            id: profile.id.as_str(),
-            label: &profile.label,
-            kind: "socket",
-            target: std::borrow::Cow::Owned(profile.path.display().to_string()),
-            session: "",
-            enabled: profile.enabled,
-            selected: catalog.selected_profile.as_ref() == Some(&profile.id),
-        }))
         .collect::<Vec<_>>();
     if json {
         println!(
@@ -119,7 +114,7 @@ fn list(args: &[String]) -> std::io::Result<i32> {
                     if row.session.is_empty() {
                         "-".to_owned()
                     } else {
-                        row.session.to_owned()
+                        row.session.clone()
                     },
                     if row.enabled { "enabled" } else { "disabled" }.to_owned(),
                 ]
@@ -205,17 +200,7 @@ fn status(args: &[String]) -> std::io::Result<i32> {
                 return Ok(2);
             }
         },
-        None => catalog
-            .ssh
-            .iter()
-            .map(|profile| super::target::ResolvedMachine::Ssh(profile.clone()))
-            .chain(
-                catalog
-                    .socket
-                    .iter()
-                    .map(|profile| super::target::ResolvedMachine::Socket(profile.clone())),
-            )
-            .collect(),
+        None => catalog.profiles(),
     };
     let rows = profiles
         .into_iter()
@@ -223,32 +208,20 @@ fn status(args: &[String]) -> std::io::Result<i32> {
             let (status, error) = if !profile.enabled() {
                 ("disabled", None)
             } else {
-                match &profile {
-                    super::target::ResolvedMachine::Ssh(profile) => {
-                        match crate::remote::check_saved_ssh(&profile.target, &profile.session) {
-                            Ok(()) => ("reachable", None),
-                            Err(error) => {
-                                let message = error.to_string();
-                                let status =
-                                    if crate::remote::ssh_error_requires_authentication(&message) {
-                                        "auth required"
-                                    } else {
-                                        "error"
-                                    };
-                                (status, Some(message))
-                            }
-                        }
-                    }
-                    super::target::ResolvedMachine::Socket(profile) => {
-                        match check_socket_machine(profile) {
-                            Ok(()) => ("reachable", None),
-                            Err(error) => ("error", Some(error)),
-                        }
-                    }
+                match profile.probe() {
+                    Ok(()) => ("reachable", None),
+                    Err(failure) => (
+                        if failure.auth_required {
+                            "auth required"
+                        } else {
+                            "error"
+                        },
+                        Some(failure.message),
+                    ),
                 }
             };
             MachineStatusRow {
-                id: profile.id().to_owned(),
+                id: profile.profile_id().to_string(),
                 label: profile.label().to_owned(),
                 status,
                 error,
@@ -281,24 +254,6 @@ fn status(args: &[String]) -> std::io::Result<i32> {
     Ok(i32::from(rows.iter().any(|row| row.error.is_some())))
 }
 
-fn check_socket_machine(
-    profile: &crate::client::endpoint::SavedSocketEndpoint,
-) -> Result<(), String> {
-    let client = crate::api::client::ApiClient::for_target(
-        crate::api::client::ConnectionTarget::SocketPath(profile.path.clone()),
-    );
-    client
-        .status_with_timeout(std::time::Duration::from_secs(5))
-        .map(|_| ())
-        .map_err(|error| {
-            format!(
-                "socket machine '{}' is unavailable at {}: {error}",
-                profile.label,
-                profile.path.display()
-            )
-        })
-}
-
 fn reconnect(args: &[String]) -> std::io::Result<i32> {
     use std::io::IsTerminal;
     let [selector] = args else {
@@ -313,25 +268,25 @@ fn reconnect(args: &[String]) -> std::io::Result<i32> {
             return Ok(2);
         }
     };
-    let profile = match profile {
-        super::target::ResolvedMachine::Socket(profile) => {
-            // Nothing to authenticate: the socket either answers or the
-            // forward is down, and open clients keep retrying either way.
-            return match check_socket_machine(&profile) {
-                Ok(()) => {
-                    println!(
-                        "Machine {} is reachable. Open Herdr clients retry within 30 seconds.",
-                        profile.id
-                    );
-                    Ok(0)
-                }
-                Err(error) => {
-                    eprintln!("{error}. Open Herdr clients keep retrying.");
-                    Ok(1)
-                }
-            };
-        }
-        super::target::ResolvedMachine::Ssh(profile) => profile,
+    // Only SSH has interactive preparation to redo; every other provider
+    // either answers its probe or open clients keep retrying.
+    if !profile.requires_interactive_preparation() {
+        return match profile.probe() {
+            Ok(()) => {
+                println!(
+                    "Machine {} is reachable. Open Herdr clients retry within 30 seconds.",
+                    profile.profile_id()
+                );
+                Ok(0)
+            }
+            Err(failure) => {
+                eprintln!("{}. Open Herdr clients keep retrying.", failure.message);
+                Ok(1)
+            }
+        };
+    }
+    let super::target::ResolvedMachine::Ssh(profile) = profile else {
+        unreachable!("interactive preparation is SSH-only");
     };
     if !std::io::stdin().is_terminal() {
         eprintln!("reconnect requires an interactive terminal; use herdr machine status for noninteractive checks");
@@ -984,7 +939,7 @@ mod tests {
             label: "Build",
             kind: "ssh",
             target: std::borrow::Cow::Borrowed("dev@build"),
-            session: "agents",
+            session: "agents".to_owned(),
             enabled: true,
             selected: false,
         })
