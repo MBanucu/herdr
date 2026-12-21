@@ -1331,7 +1331,7 @@ fn lock_managed_checkout(plugin_id: &str) -> std::io::Result<std::fs::File> {
         .read(true)
         .write(true)
         .open(lock_path)?;
-    lock.lock()?;
+    crate::platform::lock_file_exclusive(&lock)?;
     Ok(lock)
 }
 
