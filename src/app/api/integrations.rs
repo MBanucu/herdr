@@ -40,6 +40,11 @@ impl App {
             Err(err) => return encode_error(id, "integration_install_failed", err.to_string()),
         };
         self.state.integration_recommendations = crate::integration::integration_recommendations();
+        // The freebuff target manages a plugin registration; keep the
+        // server's plugin registry in sync with it.
+        if let Err(err) = self.refresh_installed_plugins() {
+            tracing::warn!(%err, "failed to refresh plugins after integration change");
+        }
 
         encode_success(
             id,
@@ -61,6 +66,11 @@ impl App {
             Err(err) => return encode_error(id, "integration_uninstall_failed", err.to_string()),
         };
         self.state.integration_recommendations = crate::integration::integration_recommendations();
+        // The freebuff target manages a plugin registration; keep the
+        // server's plugin registry in sync with it.
+        if let Err(err) = self.refresh_installed_plugins() {
+            tracing::warn!(%err, "failed to refresh plugins after integration change");
+        }
 
         encode_success(
             id,

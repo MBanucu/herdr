@@ -25,6 +25,7 @@ pub(crate) fn integration_target_label(
         crate::api::schema::IntegrationTarget::Mastracode => "mastracode",
         crate::api::schema::IntegrationTarget::AntigravityCli => "antigravity-cli",
         crate::api::schema::IntegrationTarget::Grok => "grok",
+        crate::api::schema::IntegrationTarget::Freebuff => "freebuff",
     }
 }
 
@@ -55,6 +56,7 @@ pub(crate) fn integration_target_command_names(
         crate::api::schema::IntegrationTarget::Mastracode => &["mastracode"],
         crate::api::schema::IntegrationTarget::AntigravityCli => &["agy"],
         crate::api::schema::IntegrationTarget::Grok => &["grok"],
+        crate::api::schema::IntegrationTarget::Freebuff => &["freebuff"],
     }
 }
 
@@ -267,7 +269,7 @@ fn integration_specs() -> [(
     crate::api::schema::IntegrationTarget,
     io::Result<PathBuf>,
     u32,
-); 17] {
+); 18] {
     [
         (
             crate::api::schema::IntegrationTarget::Pi,
@@ -359,6 +361,11 @@ fn integration_specs() -> [(
             crate::api::schema::IntegrationTarget::Grok,
             grok_dir().map(|dir| dir.join("hooks").join(super::GROK_HOOK_INSTALL_NAME)),
             super::GROK_INTEGRATION_VERSION,
+        ),
+        (
+            crate::api::schema::IntegrationTarget::Freebuff,
+            Ok(crate::config::config_dir().join("plugins.json")),
+            super::FREEBBUFF_INTEGRATION_VERSION,
         ),
     ]
 }
@@ -466,6 +473,19 @@ pub(crate) fn integration_status_at(
     path: PathBuf,
     expected_version: u32,
 ) -> super::IntegrationStatus {
+    // Freebuff has no hook file: its integration is the lifecycle plugin
+    // registration, so status comes from the plugin registry.
+    if target == crate::api::schema::IntegrationTarget::Freebuff {
+        let (state, installed_version, path) = super::freebuff::freebuff_status();
+        return super::IntegrationStatus {
+            target,
+            path,
+            state,
+            installed_version,
+            expected_version,
+        };
+    }
+
     let (mut state, installed_version) = integration_state_for_path(&path, expected_version);
 
     // Grok only invokes the hook when the herdr-owned `hooks/herdr.json`
