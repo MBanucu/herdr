@@ -127,14 +127,10 @@ use frame_output::{
     contains_kitty_graphics_bytes, record_received_kitty_graphics,
     write_encoded_frame_with_graphics,
 };
-pub(crate) use handshake::probe_endpoint_negotiation;
-use handshake::{
-    client_shell_keybinding_source, do_handshake, is_remote_client_process,
-    HandshakePixelCapabilities,
-};
+use handshake::{client_shell_keybinding_source, do_handshake, HandshakePixelCapabilities};
 #[cfg(test)]
 use handshake::{
-    direct_graphics_profile_values, handshake_read_timeout, REMOTE_HANDSHAKE_READ_TIMEOUT,
+    direct_graphics_profile_values, handshake_read_timeout, LOCAL_HANDSHAKE_READ_TIMEOUT,
 };
 use notifications::{handle_notify, handle_shell_notification_effects};
 #[cfg(test)]
@@ -199,7 +195,7 @@ fn run_client_with_mode(
             .with_startup_config_diagnostic(startup_config_diagnostic)
             .with_startup_onboarding(loaded_config.config.should_show_onboarding())
             .with_keybinding_source(keybinding_source)
-            .with_process_endpoint_preferences(&socket_path)
+            .with_local_endpoint(&socket_path)
     });
     let mouse_capture = loaded_config.config.ui.mouse_capture;
     let mouse_scroll_lines = loaded_config.config.ui.mouse_scroll_lines();
@@ -232,7 +228,7 @@ fn run_client_with_mode(
     crate::logging::startup("client");
     info!(path = %socket_path.display(), "{log_message}");
 
-    let endpoint_catalog = if client_rendered_shell && !is_remote_client_process() {
+    let endpoint_catalog = if client_rendered_shell {
         endpoint::EndpointCatalog::load().unwrap_or_else(|error| {
             warn!(%error, "saved endpoint catalog is unavailable");
             endpoint::EndpointCatalog::default()
@@ -240,7 +236,7 @@ fn run_client_with_mode(
     } else {
         endpoint::EndpointCatalog::default()
     };
-    let federated = endpoint_catalog.has_enabled_remote();
+    let federated = endpoint_catalog.has_enabled_machine();
 
     let initial_stream = match crate::ipc::connect_local_stream(&socket_path) {
         Ok(stream) => Some(stream),
@@ -295,7 +291,7 @@ fn run_client_with_mode(
                 endpoint_keybindings,
                 loop_config.mouse_capture_active,
                 true,
-                !is_remote_client_process(),
+                true,
                 &AtomicBool::new(false),
             )
             .map_err(|error| io::Error::other(error.to_string()))?;
@@ -404,11 +400,8 @@ fn run_client_with_mode(
 
 // This guards server-supplied paths only. Client-owned temporary files generated
 // from received graphics bytes remain usable for remote endpoints.
-fn server_graphics_files_allowed(
-    endpoint_id: &endpoint::ClientEndpointId,
-    remote_client_process: bool,
-) -> bool {
-    endpoint_id.is_local() && !remote_client_process
+fn server_graphics_files_allowed(endpoint_id: &endpoint::ClientEndpointId) -> bool {
+    endpoint_id.is_local()
 }
 
 #[cfg(unix)]
@@ -450,7 +443,6 @@ async fn run_client_loop(
     #[cfg(windows)]
     let _ = config.mouse_scroll_lines;
     let draw_host_cursor = attach_escape.is_none() && should_draw_host_cursor(config.host_cursor);
-    let is_remote_client = is_remote_client_process();
     let local_unavailable = initial.is_none();
 
     let mut state = ClientState {
@@ -493,12 +485,12 @@ async fn run_client_loop(
         detached_process_children: Vec::new(),
         shell: config.shell_config.map(shell::ClientShellState::new),
     };
-    let mut federated = endpoint_catalog.has_enabled_remote();
+    let mut federated = endpoint_catalog.has_enabled_machine();
     if let Some(shell) = state.shell.as_mut() {
         shell.set_host_reports_key_releases(config.host_escape_disambiguation_active);
         shell.set_host_erase_byte(crate::platform::terminal_erase_byte());
         shell.set_graphics_cell_size(initial_cell_width_px, initial_cell_height_px);
-        shell.set_endpoint_catalog(&endpoint_catalog.ssh, &endpoint_catalog.socket);
+        shell.set_endpoint_catalog(&endpoint_catalog.socket);
         shell.set_endpoint_methods_for(
             &endpoint::ClientEndpointId::Local,
             initial
@@ -640,11 +632,8 @@ async fn run_client_loop(
     } else {
         endpoint::EndpointRegistry::empty()
     };
-    let mut supervisors = endpoint::EndpointSupervisors::new(
-        &endpoint_catalog.ssh,
-        &endpoint_catalog.socket,
-        std::time::Instant::now(),
-    );
+    let mut supervisors =
+        endpoint::EndpointSupervisors::new(&endpoint_catalog.socket, std::time::Instant::now());
     if federated {
         supervisors.add_local(
             client_socket_path(),
@@ -667,7 +656,7 @@ async fn run_client_loop(
     let mut pending_activation: Option<endpoint::PendingEndpointActivation> = None;
     let mut scheduled_activation = None;
     let mut pending_catalog: Option<Result<endpoint::EndpointCatalog, String>> = None;
-    if state.shell.is_some() && !is_remote_client && state.attach_escape.is_none() {
+    if state.shell.is_some() && state.attach_escape.is_none() {
         catalog_reload::watch_profiles(event_tx.clone(), should_quit.clone());
     }
 
@@ -678,7 +667,7 @@ async fn run_client_loop(
     // Main event loop.
     let mut client_timer = timer::ClientLoopTimer::new();
     let mut power_monitor = crate::platform::HostPowerMonitor::start(
-        state.shell.is_some() && !is_remote_client && state.attach_escape.is_none(),
+        state.shell.is_some() && state.attach_escape.is_none(),
     );
     #[cfg(windows)]
     let mut stdin_open = true;
@@ -688,8 +677,8 @@ async fn run_client_loop(
                 match reload {
                     Ok(profiles) => {
                         let now = std::time::Instant::now();
-                        if !federated && profiles.has_enabled_remote() {
-                            // Keep Local recovery once enabled, even after removing the last SSH profile.
+                        if !federated && profiles.has_enabled_machine() {
+                            // Keep Local recovery once enabled, even after removing the last machine.
                             federated = true;
                             supervisors.add_local(
                                 client_socket_path(),
@@ -854,7 +843,7 @@ async fn run_client_loop(
             #[cfg(unix)]
             ClientLoopEvent::StdinInput(data) => {
                 let image_bridge_active = endpoint_accepts_local_images(
-                    is_remote_client,
+                    false,
                     write_stream.active_id(),
                     write_stream.active_surface_available(),
                 );
@@ -1173,7 +1162,7 @@ async fn run_client_loop(
             #[cfg(windows)]
             ClientLoopEvent::StdinEvents(events) => {
                 let image_bridge_active = endpoint_accepts_local_images(
-                    is_remote_client,
+                    false,
                     write_stream.active_id(),
                     write_stream.active_surface_available(),
                 );
@@ -1659,10 +1648,9 @@ async fn run_client_loop(
                         control,
                         surface_asset,
                     } => {
-                        // Never interpret an SSH server's filesystem path on this host,
+                        // Never interpret a socket machine's filesystem path on this host,
                         // including legacy peers that send files without negotiation.
-                        if !server_graphics_files_allowed(&endpoint_id, is_remote_client_process())
-                        {
+                        if !server_graphics_files_allowed(&endpoint_id) {
                             write_stream.send_to(
                                 &endpoint_id,
                                 &ClientMessage::GraphicsTransmissionResult {

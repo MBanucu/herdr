@@ -12,17 +12,8 @@ pub(super) fn command() -> Command {
         .disable_version_flag(true)
         .arg(help_flag())
         .arg(option("session", "NAME").help("Use or create a named persistent session"))
-        .arg(
-            option("machine", "LABEL-OR-ID")
-                .help("Run an API command on a saved SSH or socket machine"),
-        )
-        .arg(option("remote", "TARGET").help("Attach through SSH to a remote Herdr server"))
-        .arg(
-            option("remote-keybindings", "MODE")
-                .value_parser(["local", "server"])
-                .help("Choose local or server keybindings for remote attach"),
-        )
-        .arg(flag("handoff").help("Opt into live handoff for update or remote attach"))
+        .arg(option("machine", "LABEL-OR-ID").help("Run an API command on a saved socket machine"))
+        .arg(flag("handoff").help("Opt into live handoff for update"))
         .arg(flag("default-config").help("Print default configuration and exit"))
         .arg(flag("skill").help("Print the agent skill file and exit"))
         .arg(

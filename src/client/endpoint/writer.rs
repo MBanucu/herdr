@@ -347,7 +347,7 @@ mod tests {
 
     #[test]
     fn native_endpoint_flush_drains_large_frames_before_detach() {
-        // The SSH bridge polls for available bytes instead of posting a blocking read.
+        // Socket transports poll for available bytes instead of posting a blocking read.
         struct PollingPeer(LocalStream);
         impl io::Read for PollingPeer {
             fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {

@@ -1,7 +1,7 @@
 use super::*;
 
 fn endpoint() -> ClientEndpointId {
-    ClientEndpointId::Ssh(
+    ClientEndpointId::Socket(
         super::super::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
     )
 }
@@ -86,15 +86,15 @@ fn shell_and_registry_with_source_failure(source_fail_after_write: bool) -> Test
     let mut shell = crate::client::ClientShellState::new(
         crate::client::ClientShellConfig::from_config(&crate::config::Config::default()),
     );
-    let profile = super::super::SavedSshEndpoint {
+    let profile = super::super::SavedSocketEndpoint {
         id: super::super::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
         label: "Remote".into(),
-        target: "dev@example.com".into(),
-        session: "main".into(),
+        path: "/tmp/herdr-remote/herdr.sock".into(),
         enabled: true,
+        plugin: None,
     };
-    let target = ClientEndpointId::Ssh(profile.id.clone());
-    shell.set_endpoint_catalog(&[profile], &[]);
+    let target = ClientEndpointId::Socket(profile.id.clone());
+    shell.set_endpoint_catalog(&[profile]);
     shell.set_snapshot(Box::new(test_snapshot("local-boot", 1)));
     shell.set_endpoint_status(&target, ClientEndpointStatus::Online);
     shell.set_endpoint_snapshot(&target, Box::new(test_snapshot("remote-boot", 1)));
@@ -1020,7 +1020,11 @@ fn local_escape(source_state: &str) {
         .iter()
         .filter_map(surface_set_active)
         .collect::<Vec<_>>();
-    assert_eq!(local_activations, vec![true], "Local must not wait for SSH");
+    assert_eq!(
+        local_activations,
+        vec![true],
+        "Local must not wait for a machine"
+    );
     assert!(!endpoints.active_surface_available());
     assert_eq!(endpoints.active_id(), &disconnected);
     assert_eq!(

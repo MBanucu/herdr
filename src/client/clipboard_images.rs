@@ -55,20 +55,20 @@ pub(super) fn client_remote_image_paste_key(
 }
 
 pub(super) fn endpoint_accepts_local_images(
-    remote_client_process: bool,
+    remote_endpoint: bool,
     endpoint_id: &super::endpoint::ClientEndpointId,
     active_surface_available: bool,
 ) -> bool {
-    active_surface_available && (remote_client_process || !endpoint_id.is_local())
+    active_surface_available && (remote_endpoint || !endpoint_id.is_local())
 }
 
 #[cfg(unix)]
 pub(super) fn should_bridge_clipboard_image_paste(
     data: &[u8],
-    is_remote_client: bool,
+    remote_endpoint: bool,
     remote_image_paste_key: Option<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)>,
 ) -> bool {
-    if !is_remote_client {
+    if !remote_endpoint {
         return false;
     }
     if data == b"\x1b[200~\x1b[201~" {
@@ -91,10 +91,10 @@ pub(super) fn should_bridge_clipboard_image_paste(
 #[cfg(windows)]
 pub(super) fn should_bridge_clipboard_image_events(
     events: &[ClientInputEvent],
-    is_remote_client: bool,
+    remote_endpoint: bool,
     remote_image_paste_key: Option<(crossterm::event::KeyCode, crossterm::event::KeyModifiers)>,
 ) -> bool {
-    if !is_remote_client {
+    if !remote_endpoint {
         return false;
     }
     if matches!(events, [ClientInputEvent::Paste { text }] if text.is_empty()) {
@@ -122,23 +122,23 @@ pub(super) fn should_bridge_clipboard_image_events(
 #[cfg(unix)]
 pub(super) fn read_image_file_from_terminal_drop(
     data: &[u8],
-    is_remote_client: bool,
+    remote_endpoint: bool,
 ) -> Option<crate::platform::ClipboardImage> {
-    let (path, extension) = image_path_from_terminal_drop(data, is_remote_client)?;
+    let (path, extension) = image_path_from_terminal_drop(data, remote_endpoint)?;
     read_image_file(path, extension)
 }
 
 #[cfg(windows)]
 pub(super) fn read_image_file_from_client_events(
     events: &[ClientInputEvent],
-    is_remote_client: bool,
+    remote_endpoint: bool,
 ) -> Option<crate::platform::ClipboardImage> {
     let [ClientInputEvent::Paste { text }] = events else {
         return None;
     };
     let text = normalized_terminal_drop_text(text)?;
     let (path, extension) =
-        image_path_from_drop_text(strip_matching_path_quotes(text), is_remote_client)?;
+        image_path_from_drop_text(strip_matching_path_quotes(text), remote_endpoint)?;
     read_image_file(path, extension)
 }
 
@@ -171,13 +171,13 @@ fn read_image_file(
 #[cfg(unix)]
 pub(super) fn image_path_from_terminal_drop(
     data: &[u8],
-    is_remote_client: bool,
+    remote_endpoint: bool,
 ) -> Option<(PathBuf, &'static str)> {
     let bytes = bracketed_paste_payload(data).unwrap_or(data);
     let text = std::str::from_utf8(bytes).ok()?;
     let text = normalized_terminal_drop_text(text)?;
     let text = unescape_terminal_drop_path(strip_matching_path_quotes(text));
-    image_path_from_drop_text(&text, is_remote_client)
+    image_path_from_drop_text(&text, remote_endpoint)
 }
 
 fn normalized_terminal_drop_text(text: &str) -> Option<&str> {
@@ -185,11 +185,8 @@ fn normalized_terminal_drop_text(text: &str) -> Option<&str> {
     (!text.is_empty() && !text.contains(['\r', '\n'])).then_some(text)
 }
 
-fn image_path_from_drop_text(
-    text: &str,
-    is_remote_client: bool,
-) -> Option<(PathBuf, &'static str)> {
-    if !is_remote_client {
+fn image_path_from_drop_text(text: &str, remote_endpoint: bool) -> Option<(PathBuf, &'static str)> {
+    if !remote_endpoint {
         return None;
     }
     let path = PathBuf::from(text);

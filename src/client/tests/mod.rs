@@ -155,16 +155,13 @@ fn direct_graphics_profile_is_narrow_and_transport_safe() {
 #[test]
 fn server_graphics_files_require_local_filesystem_not_just_local_terminal() {
     let local = endpoint::ClientEndpointId::Local;
-    let ssh = endpoint::ClientEndpointId::Ssh(
+    let machine = endpoint::ClientEndpointId::Socket(
         endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
     );
     // Keep old local peers working without requiring a negotiated capability.
-    assert!(server_graphics_files_allowed(&local, false));
-    // Saved SSH endpoints run in the normal local client process.
-    assert!(!server_graphics_files_allowed(&ssh, false));
-    // A standalone --remote bridge can retain the Local endpoint identity.
-    assert!(!server_graphics_files_allowed(&local, true));
-    assert!(!server_graphics_files_allowed(&ssh, true));
+    assert!(server_graphics_files_allowed(&local));
+    // Saved socket machines never share this host's filesystem by assumption.
+    assert!(!server_graphics_files_allowed(&machine));
 }
 
 fn restore_env_var(key: &str, value: Option<OsString>) {
@@ -249,11 +246,8 @@ impl Drop for EnvVarsRemovedGuard {
 }
 
 #[test]
-fn remote_client_uses_extended_handshake_timeout() {
-    let _guard = env_lock().lock().unwrap();
-    let _remote = EnvVarGuard::set(crate::remote::REMOTE_KEYBINDINGS_ENV_VAR, "local");
-
-    assert_eq!(handshake_read_timeout(), REMOTE_HANDSHAKE_READ_TIMEOUT);
+fn handshake_timeout_is_the_local_socket_budget() {
+    assert_eq!(handshake_read_timeout(), LOCAL_HANDSHAKE_READ_TIMEOUT);
 }
 
 #[test]
@@ -279,7 +273,7 @@ fn host_cursor_policy_native_and_drawn_override_auto_detection() {
 
 #[test]
 fn image_bridge_follows_the_selected_remote_endpoint() {
-    let remote = crate::client::endpoint::ClientEndpointId::Ssh(
+    let remote = crate::client::endpoint::ClientEndpointId::Socket(
         crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
     );
 
@@ -656,10 +650,7 @@ fn client_error_display_server_shutdown_no_reason() {
 #[test]
 fn client_error_display_detached_default_session_reattach_hint() {
     let _guard = env_lock().lock().unwrap();
-    let _env = EnvVarsRemovedGuard::new(&[
-        crate::remote::REATTACH_COMMAND_ENV_VAR,
-        crate::session::SESSION_ENV_VAR,
-    ]);
+    let _env = EnvVarsRemovedGuard::new(&[crate::session::SESSION_ENV_VAR]);
     let err = ClientError::ServerShutdown {
         reason: Some("detached".into()),
     };
@@ -673,7 +664,6 @@ fn client_error_display_detached_default_session_reattach_hint() {
 #[test]
 fn client_error_display_detached_named_session_reattach_hint() {
     let _guard = env_lock().lock().unwrap();
-    let _remote_env = EnvVarsRemovedGuard::new(&[crate::remote::REATTACH_COMMAND_ENV_VAR]);
     let _session_env = EnvVarGuard::set(crate::session::SESSION_ENV_VAR, "work");
     let err = ClientError::ServerShutdown {
         reason: Some("detached".into()),
@@ -686,55 +676,13 @@ fn client_error_display_detached_named_session_reattach_hint() {
 }
 
 #[test]
-fn client_error_display_detached_remote_reattach_hint_takes_precedence() {
-    let _guard = env_lock().lock().unwrap();
-    let _remote_env = EnvVarGuard::set(
-        crate::remote::REATTACH_COMMAND_ENV_VAR,
-        "herdr --remote host --session work",
-    );
-    let _session_env = EnvVarGuard::set(crate::session::SESSION_ENV_VAR, "work");
-    let err = ClientError::ServerShutdown {
-        reason: Some("detached".into()),
-    };
-    let msg = err.to_string();
-    assert!(
-        msg.contains("Run `herdr --remote host --session work` to reattach"),
-        "should prefer remote reattach command: {msg}"
-    );
-}
-
-#[test]
 fn client_error_display_connection_lost() {
     let _guard = env_lock().lock().unwrap();
-    let _env = EnvVarsRemovedGuard::new(&[crate::remote::REATTACH_COMMAND_ENV_VAR]);
     let err = ClientError::ConnectionLost(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"));
     let msg = err.to_string();
     assert!(
         msg.contains("lost connection to server"),
         "should mention lost connection: {msg}"
-    );
-}
-
-#[test]
-fn client_error_display_remote_connection_lost_has_reattach_hint() {
-    let _guard = env_lock().lock().unwrap();
-    let _remote_env = EnvVarGuard::set(
-        crate::remote::REATTACH_COMMAND_ENV_VAR,
-        "herdr --remote host --session work",
-    );
-    let err = ClientError::ConnectionLost(io::Error::new(io::ErrorKind::BrokenPipe, "broken pipe"));
-    let msg = err.to_string();
-    assert!(
-        msg.contains("lost connection to remote Herdr"),
-        "should mention remote connection loss: {msg}"
-    );
-    assert!(
-        msg.contains("panes may still be running"),
-        "should explain possible persistence: {msg}"
-    );
-    assert!(
-        msg.contains("Run `herdr --remote host --session work` to reattach"),
-        "should show remote reattach command: {msg}"
     );
 }
 

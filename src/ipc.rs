@@ -9,7 +9,7 @@ use interprocess::local_socket::traits::Stream as _;
 
 pub(crate) type LocalListener = interprocess::local_socket::Listener;
 pub(crate) type LocalStream = interprocess::local_socket::Stream;
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 type PrivateLocalListener = LocalListener;
 #[cfg(windows)]
 type PrivateLocalListener = crate::platform::PrivateLocalListener;
@@ -180,6 +180,7 @@ pub(crate) fn set_local_stream_polling(stream: &mut LocalStream, enabled: bool) 
 
 /// Binds a listener for private terminal traffic. Unix callers restrict the
 /// socket file after binding; Windows must set the named-pipe DACL at creation.
+#[cfg(any(windows, test))]
 pub(crate) fn bind_private_local_listener(path: &Path) -> io::Result<PrivateLocalListener> {
     #[cfg(unix)]
     {

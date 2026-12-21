@@ -34,14 +34,14 @@ pub(super) fn apply_profiles(
     profiles: endpoint::EndpointCatalog,
     now: std::time::Instant,
 ) -> bool {
-    if catalog.ssh == profiles.ssh && catalog.socket == profiles.socket {
+    if catalog.socket == profiles.socket {
         return false;
     }
     let previous_size = state
         .shell
         .as_ref()
         .map(|shell| shell.surface_size(state.reported_size.0, state.reported_size.1));
-    let retired = supervisors.reconcile_profiles(&profiles.ssh, &profiles.socket, now);
+    let retired = supervisors.reconcile_profiles(&profiles.socket, now);
     let active_removed = retired.contains(endpoints.active_id());
     for endpoint_id in retired {
         endpoints.disconnect(&endpoint_id);
@@ -55,7 +55,6 @@ pub(super) fn apply_profiles(
             shell.retire_endpoint(&endpoint_id);
         }
     }
-    catalog.ssh = profiles.ssh;
     catalog.socket = profiles.socket;
     if active_removed {
         endpoints.select_unavailable_local();
@@ -69,7 +68,7 @@ pub(super) fn apply_profiles(
     }
     let pixel_mouse_available = state.pixel_mouse_available();
     if let Some(shell) = state.shell.as_mut() {
-        shell.set_endpoint_catalog(&catalog.ssh, &catalog.socket);
+        shell.set_endpoint_catalog(&catalog.socket);
         if endpoints.active_surface_available()
             && previous_size
                 != Some(shell.surface_size(state.reported_size.0, state.reported_size.1))
@@ -118,10 +117,12 @@ mod tests {
         let disconnected = Arc::new(AtomicUsize::new(0));
         let mut endpoints =
             EndpointRegistry::new(Transport(disconnected.clone()), 1, Default::default());
-        let mut supervisors = EndpointSupervisors::new(&[], &[], now);
+        let mut supervisors = EndpointSupervisors::new(&[], now);
         let mut commands = endpoint_commands::EndpointCommands::default();
         let mut catalog = EndpointCatalog::default();
-        let mut profile = endpoint::SavedSshEndpoint::new("Build", "build", "main").unwrap();
+        let mut profile =
+            endpoint::SavedSocketEndpoint::new("Build", "/tmp/herdr-build/herdr.sock", None)
+                .unwrap();
         for label in ["Build", "Renamed"] {
             profile.label = label.into();
             assert!(!apply_profiles(
@@ -131,7 +132,7 @@ mod tests {
                 &mut supervisors,
                 &mut catalog,
                 EndpointCatalog {
-                    ssh: vec![profile.clone()],
+                    socket: vec![profile.clone()],
                     ..EndpointCatalog::default()
                 },
                 now
@@ -151,7 +152,7 @@ mod tests {
                     .shell
                     .as_ref()
                     .unwrap()
-                    .endpoint_label(&ClientEndpointId::Ssh(profile.id.clone())),
+                    .endpoint_label(&ClientEndpointId::Socket(profile.id.clone())),
                 label
             );
         }
@@ -165,15 +166,17 @@ mod tests {
                 let now = Instant::now();
                 let mut state = state();
                 let mut catalog = EndpointCatalog::default();
-                let id = catalog.add_ssh("Build", "build", "main").unwrap();
-                let remote = ClientEndpointId::Ssh(id.clone());
+                let id = catalog
+                    .add_socket("Build", "/tmp/herdr-build/herdr.sock", None)
+                    .unwrap();
+                let remote = ClientEndpointId::Socket(id.clone());
                 catalog.select_profile(&id);
                 state
                     .shell
                     .as_mut()
                     .unwrap()
-                    .set_endpoint_catalog(&catalog.ssh, &catalog.socket);
-                let mut supervisors = EndpointSupervisors::new(&catalog.ssh, &catalog.socket, now);
+                    .set_endpoint_catalog(&catalog.socket);
+                let mut supervisors = EndpointSupervisors::new(&catalog.socket, now);
                 let mut endpoints = EndpointRegistry::empty();
                 let local_disconnects = Arc::new(AtomicUsize::new(0));
                 if local_online {
@@ -198,7 +201,7 @@ mod tests {
                 let mut commands = endpoint_commands::EndpointCommands::default();
                 let profiles = if disable {
                     let mut profiles = catalog.clone();
-                    profiles.ssh[0].enabled = false;
+                    profiles.socket[0].enabled = false;
                     profiles
                 } else {
                     EndpointCatalog::default()

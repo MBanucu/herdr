@@ -107,83 +107,6 @@ fn shell_new_controls_use_the_same_client_action_routes_as_keybinds() {
 }
 
 #[test]
-fn remote_client_preferences_keep_the_same_identity_across_bridge_processes() {
-    let first = ClientShellConfig::from_config(&Config::default()).with_endpoint_preferences(
-        std::path::Path::new("/tmp/herdr-remote-100-dev-agents.sock"),
-        Some(r#"["dev", "agents"]"#),
-    );
-    let next = ClientShellConfig::from_config(&Config::default()).with_endpoint_preferences(
-        std::path::Path::new("/tmp/herdr-remote-200-dev-agents.sock"),
-        Some(r#"["dev", "agents"]"#),
-    );
-    assert_eq!(first.preferences_path, next.preferences_path);
-    let root =
-        std::env::temp_dir().join(format!("herdr-remote-preferences-{}", std::process::id()));
-    let first_path = root.join(
-        first
-            .preferences_path
-            .as_ref()
-            .unwrap()
-            .file_name()
-            .unwrap(),
-    );
-    let next_path = root.join(next.preferences_path.as_ref().unwrap().file_name().unwrap());
-    let mut state = ClientShellState::new(first.with_preferences_path(first_path));
-    state.sidebar_width = 31;
-    state.sidebar_width_manual = true;
-    state.sidebar_collapsed = true;
-    state.sidebar_collapsed_manual = true;
-    state.persist_chrome_preferences(&mut ClientShellInput::default());
-    let restored = ClientShellState::new(next.with_preferences_path(next_path));
-    assert_eq!(restored.sidebar_width, 31);
-    assert!(restored.sidebar_collapsed);
-    std::fs::remove_dir_all(root).unwrap();
-
-    let local_socket = std::path::Path::new("/tmp/local.sock");
-    for identity in [
-        None,
-        Some("invalid"),
-        Some(r#"["dev", ""]"#),
-        Some(r#"["", "agents"]"#),
-    ] {
-        let config = ClientShellConfig::from_config(&Config::default())
-            .with_endpoint_preferences(local_socket, identity);
-        assert_eq!(
-            config.preferences_path,
-            Some(super::super::preferences::path_for_local_endpoint(
-                local_socket
-            ))
-        );
-    }
-}
-
-#[test]
-fn remote_client_preferences_process_child() {
-    if std::env::var("HERDR_TEST_PREFERENCES_CHILD").as_deref() != Ok("1") {
-        return;
-    }
-    let expected_path = super::super::preferences::path_for_remote_endpoint("dev", "agents");
-    if !expected_path.exists() {
-        super::super::preferences::store(
-            expected_path.as_path(),
-            super::super::preferences::ClientChromePreferences {
-                sidebar_width: Some(31),
-                sidebar_collapsed: Some(true),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    }
-    let socket = crate::server::socket_paths::client_socket_path();
-    let config = ClientShellConfig::from_config(&Config::default())
-        .with_process_endpoint_preferences(&socket);
-    assert_eq!(config.preferences_path, Some(expected_path));
-    let restored = ClientShellState::new(config);
-    assert_eq!(restored.sidebar_width, 31);
-    assert!(restored.sidebar_collapsed);
-}
-
-#[test]
 fn manual_client_chrome_preferences_round_trip_per_endpoint() {
     let path = std::env::temp_dir().join(format!(
         "herdr-client-shell-prefs-{}.json",
@@ -201,9 +124,9 @@ fn manual_client_chrome_preferences_round_trip_per_endpoint() {
     state.sidebar_collapsed_manual = true;
     state.collapsed_groups.insert("repo-two".into());
     state.collapsed_groups.insert("repo-one".into());
-    let profile =
-        SavedSshEndpoint::new("Build", "dev@build.example", "agents").expect("saved SSH profile");
-    let remote_id = ClientEndpointId::Ssh(profile.id.clone());
+    let profile = SavedSocketEndpoint::new("Build", "/tmp/herdr-build/herdr.sock", None)
+        .expect("saved socket profile");
+    let remote_id = ClientEndpointId::Socket(profile.id.clone());
     state
         .remote_collapsed_groups
         .insert(remote_id.clone(), HashSet::from(["/repo".to_owned()]));
@@ -212,7 +135,7 @@ fn manual_client_chrome_preferences_round_trip_per_endpoint() {
     assert!(stored.contains(profile.id.as_str()));
     assert!(stored.contains("repo-one"));
     assert!(!stored.contains(&profile.label));
-    assert!(!stored.contains(&profile.target));
+    assert!(!stored.contains(&profile.path.display().to_string()));
 
     let reloaded_config =
         ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
@@ -406,7 +329,7 @@ fn prefix_endpoint_action_uses_public_api_with_stable_ids() {
 }
 
 #[test]
-fn remote_keybinding_sources_keep_local_commands_off_endpoints_and_apply_server_profiles() {
+fn keybinding_sources_keep_local_commands_off_endpoints_and_apply_server_profiles() {
     let local: Config = toml::from_str(
         r#"
 [keys]
@@ -419,15 +342,6 @@ command = "local-only"
 "#,
     )
     .unwrap();
-    let remote_local = ClientShellConfig::from_config(&local)
-        .with_keybinding_source(ClientShellKeybindingSource::RemoteLocal);
-    assert_eq!(remote_local.keybinds.prefix[0].0, KeyCode::Char('a'));
-    assert!(remote_local.keybinds.keybinds.custom_commands.is_empty());
-    assert_eq!(
-        remote_local.keybinds.keybinds.new_tab.label().as_deref(),
-        Some("prefix+c")
-    );
-
     let mut local_state = ClientShellState::new(
         ClientShellConfig::from_config(&local)
             .with_keybinding_source(ClientShellKeybindingSource::Local),
