@@ -29,7 +29,7 @@ pub(crate) fn with_registry_lock<T>(
         .read(true)
         .write(true)
         .open(lock_path)?;
-    lock.lock()?;
+    crate::platform::lock_file_exclusive(&lock)?;
     operation()
 }
 

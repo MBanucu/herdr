@@ -1,3 +1,4 @@
+use std::os::fd::AsRawFd;
 use std::path::Path;
 
 pub(crate) fn classify_child_exit(status: &portable_pty::ExitStatus) -> super::ChildExitReason {
@@ -384,6 +385,37 @@ fn datetime_from_tm(value: &libc::tm) -> Option<time::PrimitiveDateTime> {
 pub(crate) fn set_default_plugin_pane_pwd(env: &mut Vec<(String, String)>, cwd: &std::path::Path) {
     if !env.iter().any(|(key, _)| key == "PWD") {
         env.push(("PWD".to_string(), cwd.display().to_string()));
+    }
+}
+
+/// Blocking exclusive advisory lock. `File::lock` is unsupported on
+/// Android, so Unix platforms go through libc flock directly.
+pub(crate) fn lock_file_exclusive(file: &std::fs::File) -> std::io::Result<()> {
+    flock(file, libc::LOCK_EX)
+}
+
+pub(crate) fn lock_file_shared(file: &std::fs::File) -> std::io::Result<()> {
+    flock(file, libc::LOCK_SH)
+}
+
+pub(crate) fn unlock_file(file: &std::fs::File) -> std::io::Result<()> {
+    flock(file, libc::LOCK_UN)
+}
+
+/// Non-blocking exclusive lock; Ok(false) means another holder has it.
+pub(crate) fn try_lock_file_exclusive(file: &std::fs::File) -> std::io::Result<bool> {
+    match flock(file, libc::LOCK_EX | libc::LOCK_NB) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn flock(file: &std::fs::File, operation: libc::c_int) -> std::io::Result<()> {
+    if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
 }
 

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +15,7 @@ pub(crate) fn create_lease(installation: &Path) -> io::Result<File> {
         .read(true)
         .write(true)
         .open(installation.join(LEASE_FILE))?;
-    file.lock_shared()?;
+    crate::platform::lock_file_shared(&file)?;
     Ok(file)
 }
 
@@ -53,7 +53,7 @@ fn retain_checkout(leases: &mut Leases, checkout: &Path) -> io::Result<()> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
-    file.lock_shared()?;
+    crate::platform::lock_file_shared(&file)?;
     leases.insert(installation, Arc::new(file));
     Ok(())
 }
@@ -132,14 +132,14 @@ fn retain_startup_installation(
     if !referenced && !handoff {
         return Ok(());
     }
-    match file.try_lock() {
-        Ok(()) if !referenced => return Ok(()),
-        Ok(()) => file.unlock()?,
-        Err(TryLockError::WouldBlock) => {}
-        Err(TryLockError::Error(err)) => return Err(err),
+    match crate::platform::try_lock_file_exclusive(&file) {
+        Ok(true) if !referenced => return Ok(()),
+        Ok(true) => crate::platform::unlock_file(&file)?,
+        Ok(false) => {}
+        Err(err) => return Err(err),
     }
     // Also retain generations held by the outgoing server during handoff.
-    file.lock_shared()?;
+    crate::platform::lock_file_shared(&file)?;
     leases.insert(installation, Arc::new(file));
     Ok(())
 }
@@ -188,10 +188,10 @@ fn reclaim(installation: &Path) -> io::Result<()> {
         .read(true)
         .write(true)
         .open(mutation_path)?;
-    match mutation.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(()),
-        Err(TryLockError::Error(err)) => return Err(err),
+    match crate::platform::try_lock_file_exclusive(&mutation) {
+        Ok(true) => {}
+        Ok(false) => return Ok(()),
+        Err(err) => return Err(err),
     }
     let lease = match OpenOptions::new()
         .read(true)
@@ -202,10 +202,10 @@ fn reclaim(installation: &Path) -> io::Result<()> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
     };
-    match lease.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Ok(()),
-        Err(TryLockError::Error(err)) => return Err(err),
+    match crate::platform::try_lock_file_exclusive(&lease) {
+        Ok(true) => {}
+        Ok(false) => return Ok(()),
+        Err(err) => return Err(err),
     }
     // Windows cannot remove the open lease file. Registry + mutation
     // locks exclude new readers/installers while the handle is closed.
