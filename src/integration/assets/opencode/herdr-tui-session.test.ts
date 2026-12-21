@@ -508,13 +508,14 @@ test("V1 reselecting an aborted request does not resurrect it or poll completed 
   expect(tui.calls).toHaveLength(reads);
 });
 
-test("V1 home and selected-session deletion settle authority and retry a dropped idle report", async () => {
+test("V1 home and selected-session deletion report a clear and retry a dropped clear", async () => {
   for (const action of ["home", "delete"]) {
     const tui = familyApi();
     tui.statuses.root = { type: "busy" };
     await (await loadPlugin()).tui(tui.api);
     await flushReports();
     expect(states().at(-1)).toBe("working");
+    requests.length = 0;
     failConnections = true;
     if (action === "home") {
       tui.home();
@@ -523,7 +524,11 @@ test("V1 home and selected-session deletion settle authority and retry a dropped
     await flushReports();
     failConnections = false;
     await new Promise((resolve) => setTimeout(resolve, 650));
-    expect(states().at(-1)).toBe("idle");
+    const clears = requests.filter((r) => requestParam(r, "session_start_source") === "new");
+    expect(clears.length).toBeGreaterThanOrEqual(1);
+    expect(clears.every((r) => requestParam(r, "agent_session_id") === undefined)).toBe(true);
+    // The left session is never re-reported as idle after the clear.
+    expect(states()).toHaveLength(0);
     tui.dispose();
   }
 });
@@ -616,13 +621,40 @@ test("V2 discards queued reports after selection changes and stops on disposal",
   requests.length = 0;
   tui.emit("session.execution.succeeded", { sessionID: "b" });
   tui.home();
+  tui.emit("session.created", { sessionID: "c" });
   await flushReports();
-  expect(requests).toHaveLength(0);
+  // Going home (/new) reports exactly one clear, no session id attached.
+  expect(requests).toHaveLength(1);
+  expect(requestParam(requests[0], "session_start_source")).toBe("new");
+  expect(requestParam(requests[0], "agent_session_id")).toBeUndefined();
+  requests.length = 0;
   dispose();
   expect(tui.listeners.size).toBe(0);
   tui.select("a");
   await new Promise((resolve) => setTimeout(resolve, 250));
   expect(requests).toHaveLength(0);
+});
+
+test("V2 /new clear then selecting another session anchors the new selection", async () => {
+  const plugin = await loadPlugin();
+  const tui = v2Api();
+  const dispose = await plugin.setup(tui.api);
+  activeDisposers.push(dispose);
+  await flushReports();
+  requests.length = 0;
+  tui.home();
+  tui.emit("session.created", { sessionID: "c" });
+  await flushReports();
+  expect(requests).toHaveLength(1);
+  expect(requestParam(requests[0], "session_start_source")).toBe("new");
+  requests.length = 0;
+  tui.select("b");
+  tui.emit("session.execution.started", { sessionID: "b" });
+  await flushReports();
+  expect(requests.length).toBeGreaterThan(0);
+  expect(requests.every((r) => requestParam(r, "agent_session_id") === "b")).toBe(true);
+  expect(requests.some((r) => requestParam(r, "session_start_source") === "select")).toBe(true);
+  dispose();
 });
 
 test("V2 reconciles late blocker hydration without reviving an already-replied request", async () => {

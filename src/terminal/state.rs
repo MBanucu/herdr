@@ -1644,6 +1644,103 @@ impl TerminalState {
         self.set_agent_session_ref_for_session_start(source, agent_label, session_ref, seq, None)
     }
 
+    /// Opencode's TUI plugin reports `session_start_source: "new"` with no
+    /// session id when the user leaves the selected session for the start
+    /// screen (`/new`) or deletes it. Drop the persisted session so restore
+    /// relaunches a fresh opencode (the fresh placeholder reconciles in)
+    /// instead of the session just left, and remember the cleared session
+    /// as stale so late state reports for it cannot re-anchor it. Selecting
+    /// that session again later still anchors it through the select path,
+    /// which forgets the stale entry.
+    fn clear_opencode_session_for_new(
+        &mut self,
+        source: &str,
+        agent_label: &str,
+        seq: Option<u64>,
+        session_start_source: Option<&str>,
+    ) -> Option<TerminalStateMutation> {
+        if (source, agent_label) != ("herdr:opencode", "opencode")
+            || !matches!(session_start_source, Some("new" | "clear"))
+        {
+            return None;
+        }
+        let opencode_present = self.agent_process_present(Some(Agent::OpenCode))
+            || self.hook_authority.as_ref().is_some_and(|authority| {
+                authority.source == source && authority.agent_label == agent_label
+            });
+        if !opencode_present
+            || self
+                .recent_agent_process_exit
+                .is_some_and(|exit| exit.agent == Agent::OpenCode)
+            || self.current_session_owner_conflicts(source, agent_label)
+        {
+            return None;
+        }
+        if seq.is_some() && !self.accept_hook_report(source, seq) {
+            return None;
+        }
+
+        let now = Instant::now();
+        let previous_agent_label = self.effective_agent_label().map(str::to_string);
+        let previous_known_agent = self.effective_known_agent();
+        let previous_state = self.state;
+        let previous_presentation = self.effective_presentation_for_state_at(previous_state, now);
+        let previous_session = self.current_session_identity_for_persistence();
+
+        let cleared_authority_session = self.hook_authority.as_mut().and_then(|authority| {
+            if authority.source != source || authority.agent_label != agent_label {
+                return None;
+            }
+            authority.state = AgentState::Idle;
+            authority.message = None;
+            authority.reported_at = now;
+            authority.session_ref.take()
+        });
+        if let Some(cleared) = cleared_authority_session {
+            self.remember_stale_full_lifecycle_hook_session(
+                source.to_string(),
+                agent_label.to_string(),
+                cleared,
+            );
+        }
+        if self
+            .persisted_agent_session
+            .as_ref()
+            .is_some_and(|session| session.source == source && session.agent == agent_label)
+        {
+            if let Some(cleared) = self.persisted_agent_session.take() {
+                self.remember_stale_full_lifecycle_hook_session(
+                    source.to_string(),
+                    agent_label.to_string(),
+                    cleared.session_ref,
+                );
+            }
+        }
+        if self
+            .managed_agent_launch_session
+            .as_ref()
+            .is_some_and(|session| session.source == source && session.agent == agent_label)
+        {
+            self.managed_agent_launch_session = None;
+        }
+        // A gated replacement report for the cleared session must not
+        // re-anchor it when the gate lifts.
+        self.suppressed_full_lifecycle_hook_reports.remove(source);
+        self.reconcile_fresh_opencode_resume();
+        let current_session = self.current_session_identity_for_persistence();
+        Some(TerminalStateMutation {
+            effective_state_change: self.recompute_effective_state(
+                previous_agent_label,
+                previous_known_agent,
+                previous_state,
+                previous_presentation,
+                now,
+            ),
+            session_ref_changed: previous_session != current_session,
+            agent_released: false,
+        })
+    }
+
     pub fn set_agent_session_ref_for_session_start(
         &mut self,
         source: String,
@@ -1652,7 +1749,14 @@ impl TerminalState {
         seq: Option<u64>,
         session_start_source: Option<String>,
     ) -> Option<TerminalStateMutation> {
-        let session_ref = session_ref?;
+        let Some(session_ref) = session_ref else {
+            return self.clear_opencode_session_for_new(
+                &source,
+                &agent_label,
+                seq,
+                session_start_source.as_deref(),
+            );
+        };
         let known_agent = crate::detect::parse_agent_label(&agent_label);
         let process_present = self.agent_process_present(known_agent);
         let full_lifecycle_source =
@@ -5670,6 +5774,99 @@ mod tests {
             Instant::now(),
         );
         assert!(terminal.reported_resume().is_none());
+    }
+
+    #[test]
+    fn opencode_new_clears_session_and_anchors_fresh_resume() {
+        // `/new` in opencode returns to the empty start screen; the TUI
+        // plugin reports session_start_source "new" with no session id.
+        // The persisted session must be dropped and the fresh placeholder
+        // anchored, so a server restart relaunches fresh opencode instead
+        // of the session just left.
+        let mut terminal = test_terminal();
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Idle,
+                agent: Some(Agent::OpenCode),
+            }),
+            Instant::now(),
+        );
+        terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:opencode".into(),
+                "opencode".into(),
+                crate::agent_resume::AgentSessionRef::id("opencode-left-session"),
+                None,
+                Some("select".into()),
+            )
+            .expect("session should anchor");
+        terminal
+            .set_hook_authority_with_session_ref(
+                "herdr:opencode".into(),
+                "opencode".into(),
+                AgentState::Idle,
+                None,
+                crate::agent_resume::AgentSessionRef::id("opencode-left-session"),
+                Some(20),
+            )
+            .expect("state report should anchor");
+        assert!(terminal.reported_resume().is_none());
+
+        let cleared = terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:opencode".into(),
+                "opencode".into(),
+                None,
+                None,
+                Some("new".into()),
+            )
+            .expect("/new clear should apply");
+        assert!(cleared.session_ref_changed);
+        assert!(terminal.persisted_agent_session.is_none());
+        assert!(terminal
+            .hook_authority
+            .as_ref()
+            .is_some_and(|authority| authority.session_ref.is_none()));
+        let resume = terminal
+            .reported_resume()
+            .expect("fresh placeholder should anchor after /new");
+        assert!(resume.is_fresh_opencode());
+        assert_eq!(resume.argv, vec!["opencode"]);
+
+        // A late state report for the cleared session must not re-anchor it.
+        assert!(terminal
+            .set_hook_authority_with_session_ref(
+                "herdr:opencode".into(),
+                "opencode".into(),
+                AgentState::Idle,
+                None,
+                crate::agent_resume::AgentSessionRef::id("opencode-left-session"),
+                Some(21),
+            )
+            .is_none());
+        assert!(terminal
+            .reported_resume()
+            .is_some_and(|resume| resume.is_fresh_opencode()));
+
+        // Selecting that session again anchors it and drops the placeholder.
+        let reselected = terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:opencode".into(),
+                "opencode".into(),
+                crate::agent_resume::AgentSessionRef::id("opencode-left-session"),
+                None,
+                Some("select".into()),
+            )
+            .expect("reselecting the cleared session should anchor");
+        assert!(reselected.session_ref_changed);
+        assert!(terminal.reported_resume().is_none());
+        assert_eq!(
+            terminal
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| session.session_ref.value.as_str()),
+            Some("opencode-left-session")
+        );
     }
 
     #[test]

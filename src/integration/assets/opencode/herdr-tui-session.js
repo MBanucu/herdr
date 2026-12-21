@@ -1,7 +1,7 @@
 // installed by herdr
 // managed by herdr; reinstalling or updating the integration overwrites this file.
 // HERDR_INTEGRATION_ID=opencode-tui
-// HERDR_INTEGRATION_VERSION=13
+// HERDR_INTEGRATION_VERSION=14
 
 import net from "node:net";
 
@@ -10,7 +10,7 @@ const AGENT = "opencode";
 const ROUTE_POLL_INTERVAL_MS = 100;
 const SELECTION_RETRY_DELAYS_MS = [100, 400, 1_000];
 
-function requestOnce(sessionID, state, seq, isCurrent = () => true) {
+function requestOnce(sessionID, state, seq, isCurrent = () => true, clear = false) {
   const paneId = process.env.HERDR_PANE_ID;
   const socketPath = process.env.HERDR_SOCKET_PATH;
   if (!paneId || !socketPath) {
@@ -28,8 +28,16 @@ function requestOnce(sessionID, state, seq, isCurrent = () => true) {
       pane_id: paneId,
       source: SOURCE,
       agent: AGENT,
-      agent_session_id: sessionID,
-      ...(state === undefined ? { session_start_source: "select" } : { state, seq }),
+      // A clear report (/new back to the start screen) carries no session
+      // id: session_start_source "new" tells Herdr to drop the persisted
+      // session so restore relaunches a fresh opencode instead of the
+      // session the user just left.
+      ...(clear
+        ? { session_start_source: "new" }
+        : {
+            agent_session_id: sessionID,
+            ...(state === undefined ? { session_start_source: "select" } : { state, seq }),
+          }),
     },
   };
 
@@ -75,6 +83,7 @@ async function tui(api) {
 
   let disposed = false;
   let context;
+  let retiredRoute;
   let sequence = Date.now() * 1000;
   let chain = Promise.resolve();
 
@@ -186,10 +195,29 @@ async function tui(api) {
 
   function retire(ctx, route) {
     ctx?.controller?.abort();
-    context = ctx?.selected
-      ? { route, selected: ctx.selected, settled: true, retryAt: Infinity }
-      : undefined;
-    if (context) publish(context);
+    const hadSelected = !!ctx?.selected;
+    context = undefined;
+    // Tombstone the retired route so polling does not immediately
+    // re-select a just-deleted session whose route has not changed yet.
+    retiredRoute = route;
+    if (!hadSelected || disposed) return;
+    // Leaving the selected session for the start screen (/new) or deleting
+    // it: report the clear so Herdr drops the persisted session instead of
+    // restoring the session just left. Retried while the route stays put
+    // and no new session has been selected.
+    const stillClear = () =>
+      !disposed && (routeID() === route || routeID() === undefined) && !context?.selected;
+    const attempt = (delays) => {
+      chain = chain.then(async () => {
+        if (!stillClear()) return;
+        if (await requestOnce(undefined, undefined, undefined, stillClear, true)) return;
+        const delay = delays[0];
+        if (delay !== undefined && stillClear()) {
+          setTimeout(() => attempt(delays.slice(1)), delay).unref?.();
+        }
+      }).catch(() => {});
+    };
+    attempt([500, 1_500]);
   }
 
   function reconcile(ctx) {
@@ -343,6 +371,8 @@ async function tui(api) {
   function syncSelection(reset = false) {
     if (disposed) return;
     const id = routeID();
+    if (!reset && !context && id !== undefined && id === retiredRoute) return;
+    if (id !== retiredRoute) retiredRoute = undefined;
     if (reset || id !== context?.route) {
       if (typeof id !== "string" || !id) {
         retire(context, id);
@@ -414,6 +444,7 @@ function setup(api) {
   let retryIndex = 0;
   let nextSelectionAt = 0;
   let state = "idle";
+  let clearPending = false;
   let retryTimer;
   const sessions = new Map();
   let blockers = new Map();
@@ -462,7 +493,26 @@ function setup(api) {
     retryTimer.unref?.();
   }
 
+  // Leaving the selected session for the start screen (/new): report the
+  // clear so Herdr drops the persisted session instead of restoring the
+  // session just left.
+  function enqueueClear() {
+    const revision = generation;
+    const isCurrent = () => !disposed && revision === generation && !current();
+    chain = chain.then(async () => {
+      if (!isCurrent()) return;
+      const delivered = await requestOnce(undefined, undefined, undefined, isCurrent, true);
+      if (!isCurrent()) return;
+      clearPending = !delivered;
+      if (!delivered) scheduleStateRetry();
+    }).catch(() => {});
+  }
+
   function publish() {
+    if (!selected) {
+      if (clearPending) enqueueClear();
+      return;
+    }
     enqueue(blockers.size ? "blocked" : state);
   }
 
@@ -510,6 +560,7 @@ function setup(api) {
     if (disposed) return;
     const id = current();
     if (id !== selected) {
+      const hadSelected = !!selected;
       selected = id;
       generation += 1;
       retryIndex = 0;
@@ -517,7 +568,11 @@ function setup(api) {
       blockers.clear();
       blockerChanges.clear();
       if (id) {
+        clearPending = false;
         state = api.data.session.status(id) === "running" ? "working" : "idle";
+      } else if (hadSelected) {
+        clearPending = true;
+        enqueueClear();
       }
     }
     if (!id) return;
