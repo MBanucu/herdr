@@ -49,6 +49,7 @@ pub(crate) enum EndpointSupervisorEvent {
 enum ConnectTarget {
     Local(PathBuf),
     Ssh(super::SavedSshEndpoint),
+    Socket(super::SavedSocketEndpoint),
 }
 
 struct ReconnectState {
@@ -103,7 +104,11 @@ pub(crate) struct EndpointSupervisors {
 }
 
 impl EndpointSupervisors {
-    pub(crate) fn new(profiles: &[super::SavedSshEndpoint], now: Instant) -> Self {
+    pub(crate) fn new(
+        profiles: &[super::SavedSshEndpoint],
+        socket_profiles: &[super::SavedSocketEndpoint],
+        now: Instant,
+    ) -> Self {
         let endpoints = profiles
             .iter()
             .filter(|profile| profile.enabled)
@@ -113,6 +118,17 @@ impl EndpointSupervisors {
                     ReconnectState::new(ConnectTarget::Ssh(profile.clone()), now),
                 )
             })
+            .chain(
+                socket_profiles
+                    .iter()
+                    .filter(|profile| profile.enabled)
+                    .map(|profile| {
+                        (
+                            ClientEndpointId::Socket(profile.id.clone()),
+                            ReconnectState::new(ConnectTarget::Socket(profile.clone()), now),
+                        )
+                    }),
+            )
             .collect();
         Self {
             endpoints,
@@ -142,20 +158,24 @@ impl EndpointSupervisors {
     pub(crate) fn reconcile_profiles(
         &mut self,
         profiles: &[super::SavedSshEndpoint],
+        socket_profiles: &[super::SavedSocketEndpoint],
         now: Instant,
     ) -> Vec<ClientEndpointId> {
         let mut retired = Vec::new();
         let retiring = &mut self.retired;
         self.endpoints.retain(|endpoint_id, state| {
-            let ConnectTarget::Ssh(previous) = &state.target else {
-                return true;
+            let keep = match &state.target {
+                ConnectTarget::Local(_) => return true,
+                ConnectTarget::Ssh(previous) => profiles.iter().any(|profile| {
+                    profile.id == previous.id
+                        && profile.enabled
+                        && profile.target == previous.target
+                        && profile.session == previous.session
+                }),
+                ConnectTarget::Socket(previous) => socket_profiles.iter().any(|profile| {
+                    profile.id == previous.id && profile.enabled && profile.path == previous.path
+                }),
             };
-            let keep = profiles.iter().any(|profile| {
-                profile.id == previous.id
-                    && profile.enabled
-                    && profile.target == previous.target
-                    && profile.session == previous.session
-            });
             if !keep {
                 retired.push(endpoint_id.clone());
                 // A stale Connected event still owns its bridge until the client rejects it.
@@ -173,6 +193,15 @@ impl EndpointSupervisors {
                 .entry(ClientEndpointId::Ssh(profile.id.clone()))
                 .or_insert_with(|| ReconnectState::new(ConnectTarget::Ssh(profile.clone()), now));
             state.target = ConnectTarget::Ssh(profile.clone());
+        }
+        for profile in socket_profiles.iter().filter(|profile| profile.enabled) {
+            let state = self
+                .endpoints
+                .entry(ClientEndpointId::Socket(profile.id.clone()))
+                .or_insert_with(|| {
+                    ReconnectState::new(ConnectTarget::Socket(profile.clone()), now)
+                });
+            state.target = ConnectTarget::Socket(profile.clone());
         }
         retired
     }
@@ -304,7 +333,9 @@ impl EndpointSupervisors {
                     delay
                 };
                 state.next_attempt = Some(
-                    now + if endpoint_id.is_local() {
+                    now + if endpoint_id.is_local()
+                        || matches!(endpoint_id, ClientEndpointId::Socket(_))
+                    {
                         delay.min(MAX_LOCAL_RETRY_DELAY)
                     } else {
                         delay
@@ -473,6 +504,34 @@ fn connect_once(
             })?;
             (stream, Box::new(()))
         }
+        ConnectTarget::Socket(profile) => {
+            let path = profile.client_socket_path();
+            let stream = crate::ipc::connect_local_stream_cancellable(
+                &path,
+                &cancelled,
+                Instant::now() + super::super::handshake::LOCAL_HANDSHAKE_READ_TIMEOUT,
+            )
+            .map_err(|error| {
+                // A forwarded socket that is absent or stale is transient:
+                // the forward may return without any profile change.
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) {
+                    std::io::Error::new(
+                        std::io::ErrorKind::ConnectionRefused,
+                        format!(
+                            "socket machine '{}' is unavailable at {}; waiting for its socket to return",
+                            profile.label,
+                            path.display()
+                        ),
+                    )
+                } else {
+                    error
+                }
+            })?;
+            (stream, Box::new(()))
+        }
         ConnectTarget::Ssh(profile) => {
             let connected = crate::remote::connect_saved_ssh(
                 profile.id.as_str(),
@@ -598,7 +657,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("hretired-{}.sock", std::process::id()));
         let listener = crate::ipc::bind_private_local_listener(&path).unwrap();
         let now = Instant::now();
-        let mut supervisors = EndpointSupervisors::new(&[], now);
+        let mut supervisors = EndpointSupervisors::new(&[], &[], now);
         supervisors.add_local(path.clone(), None, now);
         let (events, mut received) = tokio::sync::mpsc::channel(4);
         supervisors.spawn_due(now, connect_options(), &events);
@@ -684,7 +743,7 @@ mod tests {
             ));
             let listener = crate::ipc::bind_private_local_listener(&path).unwrap();
             let now = Instant::now();
-            let mut supervisors = EndpointSupervisors::new(&[], now);
+            let mut supervisors = EndpointSupervisors::new(&[], &[], now);
             supervisors.add_local(path.clone(), None, now);
             let (events, mut received) = tokio::sync::mpsc::channel(4);
             supervisors.spawn_due(now, connect_options(), &events);
@@ -771,7 +830,7 @@ mod tests {
                 .join(format!("hcancel-{}-{shutdown}.sock", std::process::id()));
             let listener = crate::ipc::bind_private_local_listener(&path).unwrap();
             let now = Instant::now();
-            let mut supervisors = EndpointSupervisors::new(&[], now);
+            let mut supervisors = EndpointSupervisors::new(&[], &[], now);
             supervisors.add_local(path.clone(), None, now);
             let (events, mut received) = tokio::sync::mpsc::channel(4);
             supervisors.spawn_due(now, connect_options(), &events);
@@ -835,14 +894,16 @@ mod tests {
         let now = Instant::now();
         let mut profile = profile();
         let id = ClientEndpointId::Ssh(profile.id.clone());
-        let mut supervisors = EndpointSupervisors::new(&[profile.clone()], now);
+        let mut supervisors = EndpointSupervisors::new(&[profile.clone()], &[], now);
         supervisors.add_local(PathBuf::from("local"), Some(1), now);
         let state = supervisors.endpoints.get_mut(&id).unwrap();
         state.generation = Some(7);
         state.attempts = 3;
         state.next_attempt = Some(now + Duration::from_secs(4));
         profile.label = "Renamed".into();
-        assert!(supervisors.reconcile_profiles(&[profile], now).is_empty());
+        assert!(supervisors
+            .reconcile_profiles(&[profile], &[], now)
+            .is_empty());
         let state = &supervisors.endpoints[&id];
         assert_eq!(state.generation, Some(7));
         assert_eq!(state.attempts, 3);
@@ -858,26 +919,29 @@ mod tests {
         let now = Instant::now();
         let mut profile = profile();
         let id = ClientEndpointId::Ssh(profile.id.clone());
-        let mut supervisors = EndpointSupervisors::new(&[], now);
+        let mut supervisors = EndpointSupervisors::new(&[], &[], now);
         assert!(supervisors
-            .reconcile_profiles(&[profile.clone()], now)
+            .reconcile_profiles(&[profile.clone()], &[], now)
             .is_empty());
         assert_eq!(supervisors.endpoints[&id].next_attempt, Some(now));
         supervisors.endpoints.get_mut(&id).unwrap().generation = Some(7);
         supervisors.next_generation = 8;
         profile.enabled = false;
         assert_eq!(
-            supervisors.reconcile_profiles(&[profile.clone()], now),
+            supervisors.reconcile_profiles(&[profile.clone()], &[], now),
             vec![id.clone()]
         );
         assert!(!supervisors.record_status(&id, 7, ClientEndpointStatus::Online, now));
         profile.enabled = true;
         assert!(supervisors
-            .reconcile_profiles(&[profile.clone()], now)
+            .reconcile_profiles(&[profile.clone()], &[], now)
             .is_empty());
         assert!(!supervisors.record_status(&id, 7, ClientEndpointStatus::Online, now));
         assert_eq!(supervisors.next_generation, 8);
-        assert_eq!(supervisors.reconcile_profiles(&[], now), vec![id.clone()]);
+        assert_eq!(
+            supervisors.reconcile_profiles(&[], &[], now),
+            vec![id.clone()]
+        );
         assert!(!supervisors.record_status(&id, 7, ClientEndpointStatus::Online, now));
     }
 
@@ -888,12 +952,12 @@ mod tests {
         let other = super::super::SavedSshEndpoint::new("Other", "other", "main").unwrap();
         let id = ClientEndpointId::Ssh(changed.id.clone());
         let other_id = ClientEndpointId::Ssh(other.id.clone());
-        let mut supervisors = EndpointSupervisors::new(&[changed.clone(), other.clone()], now);
+        let mut supervisors = EndpointSupervisors::new(&[changed.clone(), other.clone()], &[], now);
         supervisors.endpoints.get_mut(&id).unwrap().generation = Some(2);
         supervisors.endpoints.get_mut(&other_id).unwrap().generation = Some(3);
         changed.session = "another-session".into();
         assert_eq!(
-            supervisors.reconcile_profiles(&[changed, other], now),
+            supervisors.reconcile_profiles(&[changed, other], &[], now),
             vec![id.clone()]
         );
         assert_eq!(supervisors.endpoints[&id].generation, None);
@@ -901,11 +965,56 @@ mod tests {
     }
 
     #[test]
+    fn live_catalog_reconciles_socket_profiles_without_touching_local() {
+        let now = Instant::now();
+        let mut profile = super::super::SavedSocketEndpoint {
+            id: ProfileId::parse("fedcba9876543210fedcba9876543210").unwrap(),
+            label: "muse".into(),
+            path: PathBuf::from("/tmp/herdr-muse/herdr.sock"),
+            enabled: true,
+        };
+        let id = ClientEndpointId::Socket(profile.id.clone());
+        let mut supervisors = EndpointSupervisors::new(&[], &[], now);
+        supervisors.add_local(PathBuf::from("local"), Some(1), now);
+        assert!(supervisors
+            .reconcile_profiles(&[], &[profile.clone()], now)
+            .is_empty());
+        assert_eq!(supervisors.endpoints[&id].next_attempt, Some(now));
+        supervisors.endpoints.get_mut(&id).unwrap().generation = Some(7);
+        supervisors.next_generation = 8;
+        // A rename preserves the live connection.
+        profile.label = "renamed".into();
+        assert!(supervisors
+            .reconcile_profiles(&[], &[profile.clone()], now)
+            .is_empty());
+        assert_eq!(supervisors.endpoints[&id].generation, Some(7));
+        // A path change retires the old connection and fences late events.
+        profile.path = PathBuf::from("/tmp/herdr-other/herdr.sock");
+        assert_eq!(
+            supervisors.reconcile_profiles(&[], &[profile.clone()], now),
+            vec![id.clone()]
+        );
+        assert_eq!(supervisors.endpoints[&id].generation, None);
+        assert!(!supervisors.record_status(&id, 7, ClientEndpointStatus::Online, now));
+        // Disabling and removing retire it; Local recovery is unaffected.
+        profile.enabled = false;
+        assert_eq!(
+            supervisors.reconcile_profiles(&[], &[profile], now),
+            vec![id.clone()]
+        );
+        assert!(!supervisors.endpoints.contains_key(&id));
+        assert_eq!(
+            supervisors.endpoints[&ClientEndpointId::Local].generation,
+            Some(1)
+        );
+    }
+
+    #[test]
     fn brief_ssh_reconnections_do_not_reset_backoff() {
         let now = Instant::now();
         let profile = profile();
         let id = ClientEndpointId::Ssh(profile.id.clone());
-        let mut supervisors = EndpointSupervisors::new(&[profile], now);
+        let mut supervisors = EndpointSupervisors::new(&[profile], &[], now);
         supervisors.endpoints.get_mut(&id).unwrap().generation = Some(2);
         for attempt in 1..=5 {
             let connected = now + Duration::from_secs(attempt * 20);
@@ -948,7 +1057,7 @@ mod tests {
         let now = Instant::now();
         let profile = profile();
         let id = ClientEndpointId::Ssh(profile.id.clone());
-        let mut supervisors = EndpointSupervisors::new(&[profile], now);
+        let mut supervisors = EndpointSupervisors::new(&[profile], &[], now);
         let state = supervisors.endpoints.get_mut(&id).unwrap();
         state.generation = Some(2);
         state.attempts = 9;
@@ -966,7 +1075,7 @@ mod tests {
         let now = Instant::now();
         let profile = profile();
         let id = ClientEndpointId::Ssh(profile.id.clone());
-        let mut supervisors = EndpointSupervisors::new(&[profile], now);
+        let mut supervisors = EndpointSupervisors::new(&[profile], &[], now);
         let state = supervisors.endpoints.get_mut(&id).unwrap();
         state.generation = Some(2);
         state.attempts = 9;
@@ -999,7 +1108,7 @@ mod tests {
         let now = Instant::now();
         let profile = profile();
         let id = ClientEndpointId::Ssh(profile.id.clone());
-        let mut supervisors = EndpointSupervisors::new(&[profile], now);
+        let mut supervisors = EndpointSupervisors::new(&[profile], &[], now);
         let state = supervisors.endpoints.get_mut(&id).unwrap();
         state.generation = Some(2);
         state.attempts = 9;
@@ -1049,7 +1158,7 @@ mod tests {
         let now = Instant::now();
         let profile = profile();
         let id = ClientEndpointId::Ssh(profile.id.clone());
-        let mut supervisors = EndpointSupervisors::new(&[profile], now);
+        let mut supervisors = EndpointSupervisors::new(&[profile], &[], now);
         let state = supervisors.endpoints.get_mut(&id).unwrap();
         state.generation = Some(2);
         state.attempts = 9;
@@ -1080,7 +1189,7 @@ mod tests {
             let now = Instant::now();
             let profile = profile();
             let id = ClientEndpointId::Ssh(profile.id.clone());
-            let mut supervisors = EndpointSupervisors::new(&[profile], now);
+            let mut supervisors = EndpointSupervisors::new(&[profile], &[], now);
             let state = supervisors.endpoints.get_mut(&id).unwrap();
             state.generation = Some(2);
             state.attempts = 9;
@@ -1114,7 +1223,7 @@ mod tests {
     #[test]
     fn requested_retry_does_not_revive_local_needing_attention() {
         let now = Instant::now();
-        let mut supervisors = EndpointSupervisors::new(&[], now);
+        let mut supervisors = EndpointSupervisors::new(&[], &[], now);
         supervisors.add_local(PathBuf::from("local.sock"), Some(1), now);
         assert!(supervisors.record_status(
             &ClientEndpointId::Local,
@@ -1151,7 +1260,7 @@ mod tests {
     #[test]
     fn healthy_local_only_retries_after_its_connection_fails() {
         let now = Instant::now();
-        let mut supervisors = EndpointSupervisors::new(&[profile()], now);
+        let mut supervisors = EndpointSupervisors::new(&[profile()], &[], now);
         supervisors.add_local(PathBuf::from("local.sock"), Some(1), now);
         assert!(supervisors.endpoints[&ClientEndpointId::Local]
             .next_attempt
@@ -1174,7 +1283,7 @@ mod tests {
     #[test]
     fn ssh_recovery_rejects_stale_generations_and_rechecks_attention() {
         let now = Instant::now();
-        let mut supervisors = EndpointSupervisors::new(&[profile()], now);
+        let mut supervisors = EndpointSupervisors::new(&[profile()], &[], now);
         let endpoint_id = ClientEndpointId::Ssh(profile().id);
         supervisors
             .endpoints

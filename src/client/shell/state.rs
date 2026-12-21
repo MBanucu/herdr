@@ -1025,8 +1025,13 @@ impl ClientShellState {
             let Ok(profile_id) = crate::client::endpoint::ProfileId::parse(saved.profile_id) else {
                 continue;
             };
+            let endpoint_id = if saved.kind.as_deref() == Some("socket") {
+                ClientEndpointId::Socket(profile_id)
+            } else {
+                ClientEndpointId::Ssh(profile_id)
+            };
             remote_collapsed_groups
-                .entry(ClientEndpointId::Ssh(profile_id))
+                .entry(endpoint_id)
                 .or_default()
                 .extend(saved.collapsed_groups);
         }

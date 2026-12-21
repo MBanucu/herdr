@@ -12,23 +12,31 @@ const HELP: &str = "Usage:
   herdr machine status [<label-or-id>] [--json]
   herdr machine reconnect <label-or-id>
   herdr machine add <ssh-target> [--label <label>] [--remote-session <name>]
+  herdr machine add --socket <api-socket-path> [--label <label>]
   herdr machine rename <profile-id> --label <label>
   herdr machine remove <profile-id>
   herdr machine enable <profile-id>
   herdr machine disable <profile-id>
 
-Add prepares the remote Herdr installation and starts its server before saving.
-Missing or incompatible installations require approval in an interactive terminal.
+Adding an SSH machine prepares the remote Herdr installation and starts its
+server before saving. Missing or incompatible installations require approval
+in an interactive terminal.
+Adding a socket machine only saves the path of a server API socket, for
+example one forwarded from another machine; the socket does not need to exist
+yet, and open clients reconnect when it appears. Herdr does not create or
+manage the forward itself.
 Changes apply automatically to open local Herdr clients.
 Removing or disabling a machine leaves its remote sessions running.
-Saved machines contain only a label, SSH target, explicit Herdr session, and enabled state.
+Saved machines contain only a label, an SSH target with explicit Herdr
+session or a socket path, and enabled state.
 SSH credentials and key material remain owned by OpenSSH.";
 
 #[derive(Serialize)]
 struct MachineListRow<'a> {
     id: &'a str,
     label: &'a str,
-    target: &'a str,
+    kind: &'static str,
+    target: std::borrow::Cow<'a, str>,
     session: &'a str,
     enabled: bool,
     selected: bool,
@@ -71,11 +79,21 @@ fn list(args: &[String]) -> std::io::Result<i32> {
         .map(|profile| MachineListRow {
             id: profile.id.as_str(),
             label: &profile.label,
-            target: &profile.target,
+            kind: "ssh",
+            target: std::borrow::Cow::Borrowed(&profile.target),
             session: &profile.session,
             enabled: profile.enabled,
             selected: catalog.selected_profile.as_ref() == Some(&profile.id),
         })
+        .chain(catalog.socket.iter().map(|profile| MachineListRow {
+            id: profile.id.as_str(),
+            label: &profile.label,
+            kind: "socket",
+            target: std::borrow::Cow::Owned(profile.path.display().to_string()),
+            session: "",
+            enabled: profile.enabled,
+            selected: catalog.selected_profile.as_ref() == Some(&profile.id),
+        }))
         .collect::<Vec<_>>();
     if json {
         println!(
@@ -85,23 +103,23 @@ fn list(args: &[String]) -> std::io::Result<i32> {
         return Ok(0);
     }
     if rows.is_empty() {
-        println!("No saved SSH machines.");
+        println!("No saved machines.");
         return Ok(0);
     }
     for row in rows {
         let state = if row.enabled { "enabled" } else { "disabled" };
         println!(
-            "{}\t{}\t{}\t{}\t{}",
-            row.id, row.label, row.target, row.session, state
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            row.id, row.label, row.kind, row.target, row.session, state
         );
     }
     Ok(0)
 }
 
 #[derive(Serialize)]
-struct MachineStatusRow<'a> {
-    id: &'a str,
-    label: &'a str,
+struct MachineStatusRow {
+    id: String,
+    label: String,
     status: &'static str,
     error: Option<String>,
 }
@@ -121,37 +139,58 @@ fn status(args: &[String]) -> std::io::Result<i32> {
     }
     let catalog = load_catalog()?;
     let profiles = match selector {
-        Some(selector) => match super::target::resolve_machine(&catalog.ssh, selector) {
+        Some(selector) => match super::target::resolve_machine(&catalog, selector) {
             Ok(profile) => vec![profile],
             Err(error) => {
                 eprintln!("{error}");
                 return Ok(2);
             }
         },
-        None => catalog.ssh.iter().collect(),
+        None => catalog
+            .ssh
+            .iter()
+            .map(|profile| super::target::ResolvedMachine::Ssh(profile.clone()))
+            .chain(
+                catalog
+                    .socket
+                    .iter()
+                    .map(|profile| super::target::ResolvedMachine::Socket(profile.clone())),
+            )
+            .collect(),
     };
     let rows = profiles
         .into_iter()
         .map(|profile| {
-            let (status, error) = if !profile.enabled {
+            let (status, error) = if !profile.enabled() {
                 ("disabled", None)
             } else {
-                match crate::remote::check_saved_ssh(&profile.target, &profile.session) {
-                    Ok(()) => ("reachable", None),
-                    Err(error) => {
-                        let message = error.to_string();
-                        let status = if crate::remote::ssh_error_requires_authentication(&message) {
-                            "auth required"
-                        } else {
-                            "error"
-                        };
-                        (status, Some(message))
+                match &profile {
+                    super::target::ResolvedMachine::Ssh(profile) => {
+                        match crate::remote::check_saved_ssh(&profile.target, &profile.session) {
+                            Ok(()) => ("reachable", None),
+                            Err(error) => {
+                                let message = error.to_string();
+                                let status =
+                                    if crate::remote::ssh_error_requires_authentication(&message) {
+                                        "auth required"
+                                    } else {
+                                        "error"
+                                    };
+                                (status, Some(message))
+                            }
+                        }
+                    }
+                    super::target::ResolvedMachine::Socket(profile) => {
+                        match check_socket_machine(profile) {
+                            Ok(()) => ("reachable", None),
+                            Err(error) => ("error", Some(error)),
+                        }
                     }
                 }
             };
             MachineStatusRow {
-                id: profile.id.as_str(),
-                label: &profile.label,
+                id: profile.id().to_owned(),
+                label: profile.label().to_owned(),
                 status,
                 error,
             }
@@ -170,10 +209,28 @@ fn status(args: &[String]) -> std::io::Result<i32> {
             }
         }
         if rows.is_empty() {
-            println!("No saved SSH machines.");
+            println!("No saved machines.");
         }
     }
     Ok(i32::from(rows.iter().any(|row| row.error.is_some())))
+}
+
+fn check_socket_machine(
+    profile: &crate::client::endpoint::SavedSocketEndpoint,
+) -> Result<(), String> {
+    let client = crate::api::client::ApiClient::for_target(
+        crate::api::client::ConnectionTarget::SocketPath(profile.path.clone()),
+    );
+    client
+        .status_with_timeout(std::time::Duration::from_secs(5))
+        .map(|_| ())
+        .map_err(|error| {
+            format!(
+                "socket machine '{}' is unavailable at {}: {error}",
+                profile.label,
+                profile.path.display()
+            )
+        })
 }
 
 fn reconnect(args: &[String]) -> std::io::Result<i32> {
@@ -183,12 +240,32 @@ fn reconnect(args: &[String]) -> std::io::Result<i32> {
         return Ok(2);
     };
     let catalog = load_catalog()?;
-    let profile = match super::target::resolve_machine(&catalog.ssh, selector) {
+    let profile = match super::target::resolve_machine(&catalog, selector) {
         Ok(profile) => profile,
         Err(error) => {
             eprintln!("{error}");
             return Ok(2);
         }
+    };
+    let profile = match profile {
+        super::target::ResolvedMachine::Socket(profile) => {
+            // Nothing to authenticate: the socket either answers or the
+            // forward is down, and open clients keep retrying either way.
+            return match check_socket_machine(&profile) {
+                Ok(()) => {
+                    println!(
+                        "Machine {} is reachable. Open Herdr clients retry within 30 seconds.",
+                        profile.id
+                    );
+                    Ok(0)
+                }
+                Err(error) => {
+                    eprintln!("{error}. Open Herdr clients keep retrying.");
+                    Ok(1)
+                }
+            };
+        }
+        super::target::ResolvedMachine::Ssh(profile) => profile,
     };
     if !std::io::stdin().is_terminal() {
         eprintln!("reconnect requires an interactive terminal; use herdr machine status for noninteractive checks");
@@ -209,20 +286,22 @@ fn reconnect(args: &[String]) -> std::io::Result<i32> {
 
 #[derive(Debug, PartialEq, Eq)]
 struct AddArgs {
-    target: String,
+    target: Option<String>,
+    socket: Option<String>,
     label: Option<String>,
     session: Option<String>,
 }
 
 fn parse_add_args(args: &[String]) -> Result<AddArgs, String> {
-    let args = super::expand_equals_args(args, &["--label", "--remote-session"]);
+    let args = super::expand_equals_args(args, &["--label", "--remote-session", "--socket"]);
     let mut target = None;
+    let mut socket = None;
     let mut label = None;
     let mut session = None;
     let mut index = 0;
     while index < args.len() {
         let (name, value) = match args[index].as_str() {
-            "--label" | "--remote-session" => {
+            "--label" | "--remote-session" | "--socket" => {
                 let Some(value) = args.get(index + 1) else {
                     return Err(format!("missing value for {}", args[index]));
                 };
@@ -240,6 +319,10 @@ fn parse_add_args(args: &[String]) -> Result<AddArgs, String> {
         };
         match name {
             "--label" if label.is_none() => label = Some(value),
+            "--socket" if socket.is_none() => socket = Some(value),
+            "--socket" => {
+                return Err("--socket can only be specified once".into());
+            }
             "--remote-session" if session.is_none() => session = Some(value),
             "--remote-session" => {
                 return Err("--remote-session can only be specified once".into());
@@ -250,12 +333,21 @@ fn parse_add_args(args: &[String]) -> Result<AddArgs, String> {
             _ => unreachable!("validated machine add option"),
         }
     }
-    let target = target.ok_or_else(|| {
-        "usage: herdr machine add <ssh-target> [--label <label>] [--remote-session <name>]"
-            .to_owned()
-    })?;
+    if socket.is_some() && target.is_some() {
+        return Err("machine add takes either an SSH target or --socket <path>, not both".into());
+    }
+    if socket.is_some() && session.is_some() {
+        return Err("--remote-session does not apply to a socket machine".into());
+    }
+    if target.is_none() && socket.is_none() {
+        return Err(
+            "usage: herdr machine add <ssh-target> [--label <label>] [--remote-session <name>]\n       herdr machine add --socket <api-socket-path> [--label <label>]"
+                .to_owned(),
+        );
+    }
     Ok(AddArgs {
         target,
+        socket,
         label,
         session,
     })
@@ -288,7 +380,7 @@ fn check_default_label(catalog: &EndpointCatalog, label: &str) -> Result<(), Str
             "default machine name '{label}' is longer than {MAX_LABEL_BYTES} bytes; pass --label to choose a name"
         ));
     }
-    if catalog.ssh.iter().any(|profile| profile.label == label) {
+    if catalog.profile_label_exists(label, None) {
         return Err(format!(
             "a machine named '{label}' already exists; pass --label to choose another name"
         ));
@@ -296,9 +388,59 @@ fn check_default_label(catalog: &EndpointCatalog, label: &str) -> Result<(), Str
     Ok(())
 }
 
+/// Names a socket machine after the directory holding its API socket, so
+/// `~/.config/herdr-muse/herdr.sock` becomes `muse`.
+fn default_socket_label(path: &str) -> String {
+    let normalized = crate::client::endpoint::normalize_socket_path(path)
+        .unwrap_or_else(|_| std::path::PathBuf::from(path));
+    let parent_name = normalized
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty());
+    match parent_name {
+        Some(name) => name
+            .strip_prefix("herdr-")
+            .map(str::to_owned)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(name),
+        None => "socket".to_owned(),
+    }
+}
+
+fn add_socket(socket: &str, label: Option<String>) -> std::io::Result<i32> {
+    let label_is_default = label.is_none();
+    let label = label.unwrap_or_else(|| default_socket_label(socket));
+    let mut catalog = load_catalog()?;
+    if label_is_default {
+        if let Err(error) = check_default_label(&catalog, &label) {
+            eprintln!("error: {error}");
+            return Ok(2);
+        }
+    }
+    let id = match catalog.add_socket(label, socket) {
+        Ok(id) => id,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return Ok(2);
+        }
+    };
+    let stored_path = catalog
+        .socket
+        .iter()
+        .find(|profile| profile.id == id)
+        .map(|profile| profile.path.display().to_string())
+        .unwrap_or_else(|| socket.to_owned());
+    store_catalog(&catalog)?;
+    println!("Saved socket machine {id} at {stored_path}.");
+    println!("Open Herdr clients connect automatically when the socket is available.");
+    Ok(0)
+}
+
 fn add(args: &[String]) -> std::io::Result<i32> {
     let AddArgs {
         target,
+        socket,
         label,
         session,
     } = match parse_add_args(args) {
@@ -307,6 +449,15 @@ fn add(args: &[String]) -> std::io::Result<i32> {
             eprintln!("{error}");
             return Ok(2);
         }
+    };
+    if let Some(socket) = socket {
+        return add_socket(&socket, label);
+    }
+    let Some(target) = target else {
+        eprintln!(
+            "usage: herdr machine add <ssh-target> [--label <label>] [--remote-session <name>]"
+        );
+        return Ok(2);
     };
     let mut setup = None;
     let session =
@@ -485,7 +636,7 @@ fn rename(args: &[String]) -> std::io::Result<i32> {
         }
     };
     let mut catalog = load_catalog()?;
-    match catalog.rename_ssh(&id, label) {
+    match catalog.rename_profile(&id, label) {
         Ok(true) => {}
         Ok(false) => {
             eprintln!("machine profile {id} was not found");
@@ -497,7 +648,7 @@ fn rename(args: &[String]) -> std::io::Result<i32> {
         }
     }
     store_catalog(&catalog)?;
-    println!("Renamed SSH machine {id}.");
+    println!("Renamed machine {id}.");
     Ok(0)
 }
 
@@ -519,7 +670,7 @@ fn remove(args: &[String]) -> std::io::Result<i32> {
             )
         })
         .transpose()?;
-    if !catalog.remove_ssh(&id) {
+    if !catalog.remove_profile(&id) {
         eprintln!("machine profile {id} was not found");
         return Ok(1);
     }
@@ -530,7 +681,7 @@ fn remove(args: &[String]) -> std::io::Result<i32> {
     if catalog.selected_profile != previous_selection {
         catalog.store_selection().map_err(std::io::Error::other)?;
     }
-    println!("Removed SSH machine {id}.");
+    println!("Removed machine {id}.");
     Ok(0)
 }
 
@@ -551,7 +702,7 @@ fn set_enabled(args: &[String], enabled: bool) -> std::io::Result<i32> {
         catalog.store_selection().map_err(std::io::Error::other)?;
     }
     println!(
-        "{} SSH machine {id}.",
+        "{} machine {id}.",
         if enabled { "Enabled" } else { "Disabled" }
     );
     Ok(0)
@@ -611,7 +762,8 @@ mod tests {
             assert_eq!(
                 parse_add_args(&args).unwrap(),
                 AddArgs {
-                    target: "workstation.coder".into(),
+                    target: Some("workstation.coder".into()),
+                    socket: None,
                     label: Some("coder".into()),
                     session: session.map(str::to_owned),
                 },
@@ -623,6 +775,7 @@ mod tests {
     #[test]
     fn add_parser_leaves_label_unset_without_flag() {
         let parsed = parse_add_args(&["workstation.coder".to_owned()]).unwrap();
+        assert_eq!(parsed.socket, None);
         assert_eq!(parsed.label, None);
         assert_eq!(parsed.session, None);
     }
@@ -682,6 +835,40 @@ mod tests {
     }
 
     #[test]
+    fn add_parser_accepts_socket_machines_and_rejects_mixed_forms() {
+        for args in [
+            vec!["--socket", "/tmp/herdr-muse/herdr.sock", "--label", "muse"],
+            vec!["--label=muse", "--socket=/tmp/herdr-muse/herdr.sock"],
+            vec!["--socket", "~/.config/herdr-muse/herdr.sock"],
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            let parsed = parse_add_args(&args).unwrap();
+            assert!(parsed.socket.is_some(), "{args:?}");
+            assert_eq!(parsed.target, None);
+            assert_eq!(parsed.session, None);
+        }
+        for args in [
+            vec!["--socket", "/tmp/herdr.sock", "workstation.coder"],
+            vec!["--socket", "/tmp/herdr.sock", "--remote-session", "agents"],
+            vec!["--socket", "/tmp/a.sock", "--socket", "/tmp/b.sock"],
+            vec!["--socket"],
+            vec!["--socket", "/tmp/herdr.sock", "--label"],
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert!(parse_add_args(&args).is_err(), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn default_socket_label_uses_parent_directory() {
+        assert_eq!(
+            default_socket_label("/home/example/.config/herdr-muse/herdr.sock"),
+            "muse"
+        );
+        assert_eq!(default_socket_label("/tmp/build/herdr.sock"), "build");
+    }
+
+    #[test]
     fn profile_id_parser_rejects_target_text() {
         assert!(one_profile_id(&["build.example".into()], "usage")
             .unwrap()
@@ -693,7 +880,8 @@ mod tests {
         let encoded = serde_json::to_string(&MachineListRow {
             id: "0123456789abcdef0123456789abcdef",
             label: "Build",
-            target: "dev@build",
+            kind: "ssh",
+            target: std::borrow::Cow::Borrowed("dev@build"),
             session: "agents",
             enabled: true,
             selected: false,
