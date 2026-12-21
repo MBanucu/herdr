@@ -81,7 +81,7 @@ fn mobile_switcher_can_activate_an_online_saved_machine() {
         enabled: true,
     };
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
-    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_catalog(&[profile], &[]);
     state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());

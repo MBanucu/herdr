@@ -2318,7 +2318,7 @@ fn print_saved_machine_update_notice() {
             return;
         }
     };
-    for line in saved_machine_update_notice_lines(&profiles) {
+    for line in saved_machine_update_notice_lines(&profiles.ssh) {
         eprintln!("{line}");
     }
 }
