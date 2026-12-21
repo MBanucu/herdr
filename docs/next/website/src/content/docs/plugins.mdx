@@ -342,6 +342,45 @@ On Windows, build commands, action commands, and event commands resolve common
 command is on `PATH`. Pane commands use Herdr's normal Windows pane launcher and
 must still be valid Windows argv commands.
 
+## Machine hooks
+
+Machines are socket-only, and transports belong to plugins. A plugin that sets a machine up serves its socket pair — the API socket and the derived client socket next to it — and registers it with attribution:
+
+```bash
+"$HERDR_BIN_PATH" machine add --socket ~/.local/share/herdr/machines/nixos/herdr.sock --label nixos --plugin example.ssh
+```
+
+The catalog records the owning plugin id. The plugin owns the transport lifecycle: authentication, health, restarts, address and credential expiry, logging, and teardown. Re-invoking the plugin's setup action is the idempotent repair path; report a label collision with a machine the plugin does not own instead of overwriting it. A socket machine is always a remote-trust endpoint, never Local.
+
+Two optional well-known actions connect the core to the owner. Declare them as ordinary actions:
+
+```toml
+[[actions]]
+id = "machine-health"
+title = "Report machine health"
+command = ["./bin/health"]
+
+[[actions]]
+id = "machine-teardown"
+title = "Tear down machine transport"
+command = ["./bin/teardown"]
+```
+
+- **Health:** when an owned machine is unreachable, the core invokes `machine-health` — from the client supervisor at most once per minute per machine, and from `herdr machine status` on each check. Print one line to stdout, such as `peer offline, plugin retrying` or `credential expired`; the first non-empty line (truncated to 200 characters) is shown next to the connection error in the sidebar diagnostic and in `machine status`. Exiting non-zero surfaces the first stderr line as the hook failure instead.
+- **Teardown:** when an owned machine is disabled or removed, the core invokes `machine-teardown` after the catalog change so the plugin can stop its transport instead of leaking a daemon. Output is ignored. Disable and remove always succeed, even if the plugin is missing or disabled, the action is absent, or the hook fails or times out; the hook is a courtesy, not permission.
+
+Hook processes run with the plugin root as working directory, no stdin, and captured stdout/stderr. Timeouts are 5 seconds for health and 10 seconds for teardown; a timed-out hook is killed. In addition to the usual plugin environment (`HERDR_PLUGIN_ID`, `HERDR_PLUGIN_ROOT`, `HERDR_PLUGIN_CONFIG_DIR`, `HERDR_PLUGIN_STATE_DIR`, `HERDR_PLUGIN_ACTION_ID`, `HERDR_BIN_PATH`, `HERDR_ENV=1`), hooks receive:
+
+| Variable | Value |
+| --- | --- |
+| `HERDR_MACHINE_HOOK` | `health` or `teardown` |
+| `HERDR_MACHINE_HOOK_REASON` | `unreachable`, `disable`, or `remove` |
+| `HERDR_MACHINE_ID` | Machine profile id |
+| `HERDR_MACHINE_LABEL` | Machine label |
+| `HERDR_MACHINE_SOCKET_PATH` | Stored API socket path |
+| `HERDR_MACHINE_CLIENT_SOCKET_PATH` | Derived client socket path |
+| `HERDR_MACHINE_ERROR` | Connection error text (health only) |
+
 ## Keybindings
 
 Bind a key to an installed plugin action:

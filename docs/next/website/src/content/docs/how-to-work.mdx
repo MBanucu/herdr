@@ -1,6 +1,6 @@
 ---
 title: How to work with Herdr
-description: Run Herdr locally, inside SSH, or through remote attach.
+description: Run Herdr locally, inside SSH, or with socket machines.
 ---
 
 Run Herdr where the work lives. Attach from wherever you are.
@@ -70,34 +70,19 @@ On iPhone, apps like [moshi](https://getmoshi.app/) work well.
 
 ## Remote work from your local terminal
 
-Attach through SSH without opening a shell first:
+Machines are socket-only. A transport plugin serves a remote server's socket pair on your machine and registers it, and your local Herdr draws the UI using your local theme and presentation settings:
 
 ```bash
-herdr --remote workbox
-herdr --remote ssh://you@server:2222
+herdr plugin install someone/herdr-ssh
+herdr plugin action invoke addmachine --plugin ssh
+herdr machine list
+herdr
 ```
 
-The remote server keeps the panes running and sends their terminal content and session state over SSH. Your local Herdr draws the UI using your local theme and presentation settings.
-
-Use this path when you want the remote session to feel local. The client runs on your machine, so local desktop features such as image clipboard paste can be bridged to the remote server. If you SSH first and run `herdr` on the server, Herdr runs entirely on that server and cannot read your local desktop clipboard.
-
-For repeat targets, put the host in your SSH config:
-
-```text
-Host workbox
-  HostName server.example.com
-  User you
-  Port 2222
-```
-
-Then attach with:
-
-```bash
-herdr --remote workbox
-```
+Use this path when you want the remote session to feel local. The client runs on your machine, so local desktop features such as image clipboard paste can be bridged to the remote server. If you SSH first and run `herdr` on the server, Herdr runs entirely on that server and cannot read your local desktop clipboard. You can also register any socket pair you serve yourself with `herdr machine add --socket <path> --label <label>`; see [Connecting machines](/docs/connecting-machines/).
 
 ## Which path to use
 
-Use `herdr` for local work. Use `ssh you@server` then `herdr` when you want Herdr to behave like tmux on that remote shell or when you are using a phone SSH client. Use `herdr --remote <host>` for a local UI attached to one remote session, including local clipboard image paste. To keep Local and several SSH machines in one window, save them with `herdr machine add <host> --label <label>`; see [Connecting machines](/docs/connecting-machines/).
+Use `herdr` for local work. Use `ssh you@server` then `herdr` when you want Herdr to behave like tmux on that remote shell or when you are using a phone SSH client. Use a socket machine for a local UI attached to a remote session, including local clipboard image paste, and to keep Local and several machines in one window; see [Connecting machines](/docs/connecting-machines/).
 
-For remote bootstrap details, named remote sessions, custom binaries, and direct terminal attach, see [Persistence and remote access](/docs/persistence-remote/).
+For named sessions and direct terminal attach, see [Persistence and remote access](/docs/persistence-remote/).
