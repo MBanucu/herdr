@@ -1130,9 +1130,7 @@ impl TerminalState {
         }
 
         let known_agent = crate::detect::parse_agent_label(agent_label);
-        let process_present = known_agent.is_some()
-            && self.detected_agent == known_agent
-            && self.recent_agent_process_exit.is_none();
+        let process_present = self.agent_process_present(known_agent);
         let anchored_session_ref = self
             .hook_authority
             .as_ref()
@@ -1650,9 +1648,7 @@ impl TerminalState {
     ) -> Option<TerminalStateMutation> {
         let session_ref = session_ref?;
         let known_agent = crate::detect::parse_agent_label(&agent_label);
-        let process_present = known_agent.is_some()
-            && self.detected_agent == known_agent
-            && self.recent_agent_process_exit.is_none();
+        let process_present = self.agent_process_present(known_agent);
         let full_lifecycle_source =
             crate::detect::full_lifecycle_hook_authority(&source, &agent_label);
         let generation_gated = self
@@ -2015,9 +2011,7 @@ impl TerminalState {
             .as_ref()
             .is_some_and(|session| session.source != source || session.agent != agent_label);
         let process_owns_agent =
-            crate::detect::parse_agent_label(agent_label).is_some_and(|agent| {
-                self.detected_agent == Some(agent) && self.recent_agent_process_exit.is_none()
-            });
+            self.agent_process_present(crate::detect::parse_agent_label(agent_label));
 
         let now = Instant::now();
         let previous_agent_label = self.effective_agent_label().map(str::to_string);
@@ -2058,6 +2052,25 @@ impl TerminalState {
 
     pub(crate) fn program_status_active(&self) -> bool {
         self.program_status.is_some()
+    }
+
+    /// Whether the named agent is the program currently owning this pane.
+    ///
+    /// Process detection normally establishes this, but a program reporting
+    /// OSC 7501 status takes over the pane identity and detection updates
+    /// are suppressed while that status is active, so `detected_agent` may
+    /// never be set (or is reset when the status arrives). The program
+    /// status itself is equally strong evidence that the agent is running:
+    /// only the foreground program can emit it. Without this, full-lifecycle
+    /// session reports from such agents (opencode emits OSC 7501 and also
+    /// reports its session through the integration plugin) were suppressed
+    /// forever and the session never persisted for restore.
+    fn agent_process_present(&self, known_agent: Option<Agent>) -> bool {
+        known_agent.is_some_and(|agent| {
+            (self.detected_agent == Some(agent)
+                || (self.program_status_active() && self.effective_known_agent() == Some(agent)))
+                && self.recent_agent_process_exit.is_none()
+        })
     }
 
     /// Look for an idle shell while a program or custom hook reports status.
@@ -2125,11 +2138,7 @@ impl TerminalState {
     pub fn can_record_reported_resume(&self, source: &str, agent_label: &str) -> bool {
         match self.hook_authority.as_ref() {
             Some(authority) => authority.source == source && authority.agent_label == agent_label,
-            None => {
-                self.recent_agent_process_exit.is_none()
-                    && self.detected_agent.is_some()
-                    && crate::detect::parse_agent_label(agent_label) == self.detected_agent
-            }
+            None => self.agent_process_present(crate::detect::parse_agent_label(agent_label)),
         }
     }
 
@@ -2223,9 +2232,8 @@ impl TerminalState {
 
     fn hook_authority_is_effective(&self, authority: &HookAuthority) -> bool {
         !crate::detect::full_lifecycle_hook_authority(&authority.source, &authority.agent_label)
-            || crate::detect::parse_agent_label(&authority.agent_label).is_none_or(|agent| {
-                self.detected_agent == Some(agent) && self.recent_agent_process_exit.is_none()
-            })
+            || crate::detect::parse_agent_label(&authority.agent_label)
+                .is_none_or(|agent| self.agent_process_present(Some(agent)))
     }
 
     pub fn effective_agent_label(&self) -> Option<&str> {
@@ -5477,6 +5485,58 @@ mod tests {
         assert!(!terminal
             .hook_report_sequences
             .contains_key("herdr:opencode"));
+    }
+
+    #[test]
+    fn opencode_selection_anchors_while_program_status_owns_the_pane() {
+        // opencode emits OSC 7501 program status, which takes over the pane
+        // identity and suppresses process-detection updates, so
+        // detected_agent is never set. Its integration plugin still reports
+        // the selected session; that report must anchor so the session
+        // persists for restore instead of being suppressed forever.
+        let mut terminal = test_terminal();
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Idle,
+                agent: Some(Agent::OpenCode),
+            }),
+            Instant::now(),
+        );
+        assert_eq!(terminal.detected_agent, None);
+
+        let selected = terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:opencode".into(),
+                "opencode".into(),
+                crate::agent_resume::AgentSessionRef::id("opencode-program-status"),
+                None,
+                Some("select".into()),
+            )
+            .expect("selection should anchor under program status");
+        assert!(selected.session_ref_changed);
+        assert_eq!(
+            terminal
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| session.session_ref.value.as_str()),
+            Some("opencode-program-status")
+        );
+        assert!(!terminal
+            .suppressed_full_lifecycle_hook_reports
+            .contains_key("herdr:opencode"));
+
+        // State reports for the anchored session are accepted too.
+        let mutation = terminal
+            .set_hook_authority_with_session_ref(
+                "herdr:opencode".into(),
+                "opencode".into(),
+                AgentState::Working,
+                None,
+                crate::agent_resume::AgentSessionRef::id("opencode-program-status"),
+                Some(20),
+            )
+            .expect("state report should be accepted under program status");
+        assert!(!mutation.session_ref_changed);
     }
 
     #[test]
