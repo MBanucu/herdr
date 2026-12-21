@@ -2,15 +2,45 @@ use std::cell::RefCell;
 use std::io;
 
 use crate::api::client::{ApiClient, ConnectionTarget};
-use crate::client::endpoint::{EndpointCatalog, SavedSshEndpoint};
+use crate::client::endpoint::{EndpointCatalog, SavedSocketEndpoint, SavedSshEndpoint};
 
 thread_local! {
     // CLI dispatch is synchronous. Scope routing to this command, never the runtime or TUI.
     static TARGET: RefCell<Option<MachineTarget>> = const { RefCell::new(None) };
 }
 
+/// A saved machine resolved for one CLI command, of either transport kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ResolvedMachine {
+    Ssh(SavedSshEndpoint),
+    Socket(SavedSocketEndpoint),
+}
+
+impl ResolvedMachine {
+    pub(super) fn id(&self) -> &str {
+        match self {
+            Self::Ssh(profile) => profile.id.as_str(),
+            Self::Socket(profile) => profile.id.as_str(),
+        }
+    }
+
+    pub(super) fn label(&self) -> &str {
+        match self {
+            Self::Ssh(profile) => &profile.label,
+            Self::Socket(profile) => &profile.label,
+        }
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        match self {
+            Self::Ssh(profile) => profile.enabled,
+            Self::Socket(profile) => profile.enabled,
+        }
+    }
+}
+
 struct MachineTarget {
-    profile: SavedSshEndpoint,
+    profile: ResolvedMachine,
     bridge: Option<crate::remote::SavedSshApiBridge>,
     #[cfg(test)]
     client_override: Option<ApiClient>,
@@ -37,9 +67,9 @@ pub(super) fn maybe_run(args: &[String]) -> Option<io::Result<super::CommandOutc
         if super::spec::print_requested_help(&args)? {
             return Ok(super::CommandOutcome::Handled(0));
         }
-        let profiles = EndpointCatalog::load_profiles().map_err(io::Error::other)?;
-        let profile = match resolve_machine(&profiles, &selector) {
-            Ok(profile) => profile.clone(),
+        let catalog = EndpointCatalog::load_profiles().map_err(io::Error::other)?;
+        let profile = match resolve_machine(&catalog, &selector) {
+            Ok(profile) => profile,
             Err(error) => return usage_error(error),
         };
         let _scope = TARGET.with(|target| {
@@ -73,19 +103,27 @@ pub(super) fn api_client() -> io::Result<ApiClient> {
         if let Some(client) = &target.client_override {
             return Ok(client.clone());
         }
+        if let ResolvedMachine::Socket(profile) = &target.profile {
+            return Ok(ApiClient::for_target(ConnectionTarget::SocketPath(
+                profile.path.clone(),
+            )));
+        }
+        let ResolvedMachine::Ssh(profile) = &target.profile else {
+            return Err(io::Error::other("machine bridge unavailable"));
+        };
         if target.bridge.is_none() {
             target.bridge = Some(
                 crate::remote::SavedSshApiBridge::start(
-                    target.profile.id.as_str(),
-                    &target.profile.target,
-                    &target.profile.session,
+                    profile.id.as_str(),
+                    &profile.target,
+                    &profile.session,
                     true,
                     true,
                 )
                 .map_err(|error| {
                     io::Error::new(
                         error.kind(),
-                        format!("machine '{}': {error}", target.profile.label),
+                        format!("machine '{}': {error}", profile.label),
                     )
                 })?,
             );
@@ -135,11 +173,19 @@ pub(super) fn server_status(
         if stale_metadata {
             bridge.invalidate_metadata();
         }
+        let ResolvedMachine::Ssh(profile) = &target.profile else {
+            return Err(error);
+        };
+        let (id, ssh_target, session) = (
+            profile.id.as_str().to_owned(),
+            profile.target.clone(),
+            profile.session.clone(),
+        );
         target.bridge.take();
         target.bridge = Some(crate::remote::SavedSshApiBridge::start(
-            target.profile.id.as_str(),
-            &target.profile.target,
-            &target.profile.session,
+            &id,
+            &ssh_target,
+            &session,
             !stale_metadata,
             false,
         )?);
@@ -159,19 +205,28 @@ pub(super) fn remote_error(error: io::Error) -> io::Error {
             .as_ref()
             .and_then(|bridge| bridge.reported_failure())
             .unwrap_or(error);
-        io::Error::new(
-            error.kind(),
-            format!(
-                "machine '{}' (session {}): {error}",
-                target.profile.label, target.profile.session
-            ),
-        )
+        let context = match &target.profile {
+            ResolvedMachine::Ssh(profile) => {
+                format!("machine '{}' (session {})", profile.label, profile.session)
+            }
+            ResolvedMachine::Socket(profile) => {
+                format!(
+                    "machine '{}' (socket {})",
+                    profile.label,
+                    profile.path.display()
+                )
+            }
+        };
+        io::Error::new(error.kind(), format!("{context}: {error}"))
     })
 }
 
 pub(super) fn restart_guidance() -> String {
     TARGET.with(|target| match target.borrow().as_ref() {
-        Some(target) => format!("Update Herdr and restart the server on machine '{}' (session {}). Stopping the server exits its pane processes.", target.profile.label, target.profile.session),
+        Some(target) => match &target.profile {
+            ResolvedMachine::Ssh(profile) => format!("Update Herdr and restart the server on machine '{}' (session {}). Stopping the server exits its pane processes.", profile.label, profile.session),
+            ResolvedMachine::Socket(profile) => format!("Update Herdr and restart the server behind socket machine '{}' ({}). Stopping the server exits its pane processes.", profile.label, profile.path.display()),
+        },
         None => crate::session::active_restart_after_update_guidance(),
     })
 }
@@ -179,10 +234,11 @@ pub(super) fn restart_guidance() -> String {
 pub(super) fn remote_identity() -> Option<(String, String)> {
     TARGET.with(|target| {
         target.borrow().as_ref().map(|target| {
-            (
-                target.profile.id.to_string(),
-                target.profile.session.clone(),
-            )
+            let session = match &target.profile {
+                ResolvedMachine::Ssh(profile) => profile.session.clone(),
+                ResolvedMachine::Socket(profile) => profile.path.display().to_string(),
+            };
+            (target.profile.id().to_owned(), session)
         })
     })
 }
@@ -261,28 +317,49 @@ fn parse_machine_prefix(args: &[String]) -> Result<Option<(String, Vec<String>)>
     Ok(Some((machine, cleaned)))
 }
 
-pub(super) fn resolve_machine<'a>(
-    profiles: &'a [SavedSshEndpoint],
+pub(super) fn resolve_machine(
+    catalog: &EndpointCatalog,
     selector: &str,
-) -> Result<&'a SavedSshEndpoint, String> {
-    let profile = if let Some(profile) = profiles
+) -> Result<ResolvedMachine, String> {
+    let by_id = catalog
+        .ssh
         .iter()
         .find(|profile| profile.id.as_str() == selector)
-    {
-        profile
-    } else {
-        let mut matches = profiles.iter().filter(|profile| profile.label == selector);
-        let profile = matches
-            .next()
-            .ok_or_else(|| format!("unknown machine '{selector}'; use `herdr machine list`"))?;
-        if matches.next().is_some() {
-            return Err(format!(
-                "machine label '{selector}' is ambiguous; use its profile ID"
-            ));
+        .map(|profile| ResolvedMachine::Ssh(profile.clone()))
+        .or_else(|| {
+            catalog
+                .socket
+                .iter()
+                .find(|profile| profile.id.as_str() == selector)
+                .map(|profile| ResolvedMachine::Socket(profile.clone()))
+        });
+    let profile = match by_id {
+        Some(profile) => profile,
+        None => {
+            let mut matches = catalog
+                .ssh
+                .iter()
+                .filter(|profile| profile.label == selector)
+                .map(|profile| ResolvedMachine::Ssh(profile.clone()))
+                .chain(
+                    catalog
+                        .socket
+                        .iter()
+                        .filter(|profile| profile.label == selector)
+                        .map(|profile| ResolvedMachine::Socket(profile.clone())),
+                );
+            let profile = matches
+                .next()
+                .ok_or_else(|| format!("unknown machine '{selector}'; use `herdr machine list`"))?;
+            if matches.next().is_some() {
+                return Err(format!(
+                    "machine label '{selector}' is ambiguous; use its profile ID"
+                ));
+            }
+            profile
         }
-        profile
     };
-    if !profile.enabled {
+    if !profile.enabled() {
         return Err(format!("machine '{selector}' is disabled"));
     }
     Ok(profile)
@@ -324,8 +401,10 @@ pub(super) fn with_test_client<T>(client: ApiClient, run: impl FnOnce() -> T) ->
     let _scope = TARGET.with(|target| {
         TargetScope(
             target.replace(Some(MachineTarget {
-                profile: SavedSshEndpoint::new("test-machine", "unused", "remote-session")
-                    .expect("valid test profile"),
+                profile: ResolvedMachine::Ssh(
+                    SavedSshEndpoint::new("test-machine", "unused", "remote-session")
+                        .expect("valid test profile"),
+                ),
                 bridge: None,
                 client_override: Some(client),
             })),
@@ -421,21 +500,75 @@ mod tests {
     fn machine_resolution_requires_a_unique_enabled_saved_machine() {
         let mac = SavedSshEndpoint::new("mac", "mac-ssh", "agents").unwrap();
         let other = SavedSshEndpoint::new("build", "builder", "default").unwrap();
-        let profiles = vec![mac.clone(), other];
-        assert_eq!(resolve_machine(&profiles, "mac").unwrap(), &mac);
-        assert_eq!(resolve_machine(&profiles, mac.id.as_str()).unwrap(), &mac);
-        let shadow = SavedSshEndpoint::new(mac.id.as_str(), "shadow", "default").unwrap();
+        let catalog = EndpointCatalog {
+            ssh: vec![mac.clone(), other],
+            ..EndpointCatalog::default()
+        };
         assert_eq!(
-            resolve_machine(&[mac.clone(), shadow], mac.id.as_str()).unwrap(),
-            &mac
+            resolve_machine(&catalog, "mac").unwrap(),
+            ResolvedMachine::Ssh(mac.clone())
         );
-        assert!(resolve_machine(&profiles, "mac-ssh").is_err());
-        assert!(resolve_machine(&profiles, "missing").is_err());
+        assert_eq!(
+            resolve_machine(&catalog, mac.id.as_str()).unwrap(),
+            ResolvedMachine::Ssh(mac.clone())
+        );
+        let shadow = SavedSshEndpoint::new(mac.id.as_str(), "shadow", "default").unwrap();
+        let shadow_catalog = EndpointCatalog {
+            ssh: vec![mac.clone(), shadow],
+            ..EndpointCatalog::default()
+        };
+        assert_eq!(
+            resolve_machine(&shadow_catalog, mac.id.as_str()).unwrap(),
+            ResolvedMachine::Ssh(mac.clone())
+        );
+        assert!(resolve_machine(&catalog, "mac-ssh").is_err());
+        assert!(resolve_machine(&catalog, "missing").is_err());
         let duplicate = SavedSshEndpoint::new("mac", "other", "default").unwrap();
-        assert!(resolve_machine(&[mac.clone(), duplicate], "mac").is_err());
+        let duplicate_catalog = EndpointCatalog {
+            ssh: vec![mac.clone(), duplicate],
+            ..EndpointCatalog::default()
+        };
+        assert!(resolve_machine(&duplicate_catalog, "mac").is_err());
         let mut disabled = mac;
         disabled.enabled = false;
-        assert!(resolve_machine(&[disabled], "mac").is_err());
+        let disabled_catalog = EndpointCatalog {
+            ssh: vec![disabled],
+            ..EndpointCatalog::default()
+        };
+        assert!(resolve_machine(&disabled_catalog, "mac").is_err());
+    }
+
+    #[test]
+    fn machine_resolution_finds_socket_profiles_by_label_and_id() {
+        let socket = SavedSocketEndpoint::new("muse", "/tmp/herdr-muse/herdr.sock").unwrap();
+        let catalog = EndpointCatalog {
+            socket: vec![socket.clone()],
+            ..EndpointCatalog::default()
+        };
+        assert_eq!(
+            resolve_machine(&catalog, "muse").unwrap(),
+            ResolvedMachine::Socket(socket.clone())
+        );
+        assert_eq!(
+            resolve_machine(&catalog, socket.id.as_str()).unwrap(),
+            ResolvedMachine::Socket(socket.clone())
+        );
+        let mut disabled = socket;
+        disabled.enabled = false;
+        let disabled_catalog = EndpointCatalog {
+            socket: vec![disabled],
+            ..EndpointCatalog::default()
+        };
+        assert!(resolve_machine(&disabled_catalog, "muse").is_err());
+        // A legacy catalog with the same label on both kinds is ambiguous.
+        let ssh = SavedSshEndpoint::new("muse", "build", "default").unwrap();
+        let socket = SavedSocketEndpoint::new("muse", "/tmp/herdr-muse/herdr.sock").unwrap();
+        let ambiguous = EndpointCatalog {
+            ssh: vec![ssh],
+            socket: vec![socket],
+            ..EndpointCatalog::default()
+        };
+        assert!(resolve_machine(&ambiguous, "muse").is_err());
     }
 
     #[test]

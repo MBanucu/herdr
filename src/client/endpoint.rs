@@ -74,6 +74,7 @@ impl fmt::Display for ProfileId {
 pub(crate) enum ClientEndpointId {
     Local,
     Ssh(ProfileId),
+    Socket(ProfileId),
 }
 
 impl ClientEndpointId {
@@ -81,10 +82,18 @@ impl ClientEndpointId {
         matches!(self, Self::Local)
     }
 
+    pub(crate) fn profile_id(&self) -> Option<&ProfileId> {
+        match self {
+            Self::Local => None,
+            Self::Ssh(profile_id) | Self::Socket(profile_id) => Some(profile_id),
+        }
+    }
+
     pub(crate) fn storage_key(&self) -> String {
         match self {
             Self::Local => "local".into(),
             Self::Ssh(profile_id) => format!("ssh:{profile_id}"),
+            Self::Socket(profile_id) => format!("socket:{profile_id}"),
         }
     }
 }
@@ -115,8 +124,14 @@ mod tests {
     fn endpoint_storage_keys_do_not_contain_ssh_targets() {
         let profile = ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap();
         assert_eq!(
-            ClientEndpointId::Ssh(profile).storage_key(),
+            ClientEndpointId::Ssh(profile.clone()).storage_key(),
             "ssh:0123456789abcdef0123456789abcdef"
+        );
+        let socket = ClientEndpointId::Socket(profile);
+        assert!(!socket.is_local());
+        assert_eq!(
+            socket.storage_key(),
+            "socket:0123456789abcdef0123456789abcdef"
         );
     }
 }
