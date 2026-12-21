@@ -17,7 +17,7 @@ thread_local! {
 pub(super) type ResolvedMachine = TransportProfile;
 
 enum MachineBridge {
-    Ssh(crate::remote::SavedSshApiBridge),
+    Ssh(Box<crate::remote::SavedSshApiBridge>),
     Command(crate::client::endpoint::CommandBridge),
 }
 
@@ -125,7 +125,7 @@ pub(super) fn api_client() -> io::Result<ApiClient> {
             return Err(io::Error::other("machine bridge unavailable"));
         };
         if target.bridge.is_none() {
-            target.bridge = Some(MachineBridge::Ssh(
+            target.bridge = Some(MachineBridge::Ssh(Box::new(
                 crate::remote::SavedSshApiBridge::start(
                     profile.id.as_str(),
                     &profile.target,
@@ -139,7 +139,7 @@ pub(super) fn api_client() -> io::Result<ApiClient> {
                         format!("machine '{}': {error}", profile.label),
                     )
                 })?,
-            ));
+            )));
         }
         let bridge = target
             .bridge
@@ -195,13 +195,15 @@ pub(super) fn server_status(
             profile.session.clone(),
         );
         target.bridge.take();
-        target.bridge = Some(MachineBridge::Ssh(crate::remote::SavedSshApiBridge::start(
-            &id,
-            &ssh_target,
-            &session,
-            !stale_metadata,
-            false,
-        )?));
+        target.bridge = Some(MachineBridge::Ssh(Box::new(
+            crate::remote::SavedSshApiBridge::start(
+                &id,
+                &ssh_target,
+                &session,
+                !stale_metadata,
+                false,
+            )?,
+        )));
         Ok(())
     })?;
     probe()
