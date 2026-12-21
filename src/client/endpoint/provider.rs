@@ -302,7 +302,6 @@ pub(crate) struct CommandBridge {
 
 impl CommandBridge {
     pub(crate) fn start(label: &str, command: &[String], kind: BridgeKind) -> io::Result<Self> {
-        use std::process::{Command, Stdio};
         use std::sync::atomic::AtomicU64;
 
         static NEXT_BRIDGE: AtomicU64 = AtomicU64::new(1);
@@ -320,58 +319,31 @@ impl CommandBridge {
             let _ = crate::ipc::remove_socket_file_if_owned(&socket_path, &socket_identity);
             return Err(error);
         }
+        let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
         // Spawn synchronously so a missing executable fails here, where it
         // can be classified terminal, instead of as a handshake EOF.
-        let mut child = Command::new(&command[0])
-            .args(&command[1..])
-            .env("HERDR_BRIDGE_KIND", kind.env_value())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| {
+        let first_child = match spawn_bridge_child(label, command, kind, &stderr_tail) {
+            Ok(child) => child,
+            Err(error) => {
                 let _ = crate::ipc::remove_socket_file_if_owned(&socket_path, &socket_identity);
-                io::Error::new(
-                    error.kind(),
-                    format!(
-                        "command machine '{label}': failed to start '{}': {error}",
-                        command[0]
-                    ),
-                )
-            })?;
-        let stdin = child.stdin.take().ok_or_else(|| {
-            io::Error::other(format!("command machine '{label}': child stdin missing"))
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            io::Error::other(format!("command machine '{label}': child stdout missing"))
-        })?;
-        let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
-        if let Some(mut stderr) = child.stderr.take() {
-            let tail = Arc::clone(&stderr_tail);
-            std::thread::spawn(move || {
-                use std::io::Read as _;
-                let mut buffer = [0_u8; 4096];
-                loop {
-                    match stderr.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
-                        Ok(read) => {
-                            if let Ok(mut slot) = tail.lock() {
-                                slot.push_str(&String::from_utf8_lossy(&buffer[..read]));
-                                if slot.len() > 4096 {
-                                    let excess = slot.len() - 4096;
-                                    slot.drain(..excess);
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-        }
+                return Err(error);
+            }
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let thread_label = label.to_owned();
+        let thread_command = command.to_vec();
+        let thread_tail = Arc::clone(&stderr_tail);
         let thread = std::thread::spawn(move || {
-            run_command_bridge(listener, child, stdin, stdout, &thread_label, &thread_stop);
+            run_command_bridge(
+                listener,
+                &thread_label,
+                &thread_command,
+                kind,
+                first_child,
+                &thread_tail,
+                &thread_stop,
+            );
         });
         Ok(Self {
             socket_path,
@@ -407,16 +379,74 @@ impl Drop for CommandBridge {
     }
 }
 
+type BridgeChild = (
+    std::process::Child,
+    std::process::ChildStdin,
+    std::process::ChildStdout,
+);
+
+fn spawn_bridge_child(
+    label: &str,
+    command: &[String],
+    kind: BridgeKind,
+    stderr_tail: &Arc<std::sync::Mutex<String>>,
+) -> io::Result<BridgeChild> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(&command[0])
+        .args(&command[1..])
+        .env("HERDR_BRIDGE_KIND", kind.env_value())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "command machine '{label}': failed to start '{}': {error}",
+                    command[0]
+                ),
+            )
+        })?;
+    let stdin = child.stdin.take().ok_or_else(|| {
+        io::Error::other(format!("command machine '{label}': child stdin missing"))
+    })?;
+    let stdout = child.stdout.take().ok_or_else(|| {
+        io::Error::other(format!("command machine '{label}': child stdout missing"))
+    })?;
+    if let Some(mut stderr) = child.stderr.take() {
+        let tail = Arc::clone(stderr_tail);
+        std::thread::spawn(move || {
+            use std::io::Read as _;
+            let mut buffer = [0_u8; 4096];
+            loop {
+                match stderr.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => {
+                        if let Ok(mut slot) = tail.lock() {
+                            slot.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                            if slot.len() > 4096 {
+                                let excess = slot.len() - 4096;
+                                slot.drain(..excess);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+    Ok((child, stdin, stdout))
+}
+
 fn run_command_bridge(
     listener: crate::ipc::PrivateLocalListener,
-    mut child: std::process::Child,
-    mut child_stdin: std::process::ChildStdin,
-    mut child_stdout: std::process::ChildStdout,
     label: &str,
+    command: &[String],
+    kind: BridgeKind,
+    first_child: BridgeChild,
+    stderr_tail: &Arc<std::sync::Mutex<String>>,
     stop: &AtomicBool,
 ) {
-    use interprocess::TryClone as _;
-    use std::io::{Read as _, Write as _};
     use std::sync::atomic::Ordering;
 
     #[cfg(unix)]
@@ -426,88 +456,154 @@ fn run_command_bridge(
         let _ =
             listener.set_nonblocking(interprocess::local_socket::ListenerNonblockingMode::Accept);
     }
-    // One connection per bridge, like the SSH bridge: the supervisor or
-    // the API client connects once, and teardown drops the whole bridge.
-    let stream = loop {
+    // Sequential connections each get a fresh child: the TUI holds one
+    // long connection, while --machine API commands connect per request
+    // (status probe, then the command itself) over the same bridge.
+    let mut pending = Some(first_child);
+    loop {
         if stop.load(Ordering::Acquire) {
-            let _ = child.kill();
-            let _ = child.wait();
+            if let Some((mut child, _, _)) = pending.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
             return;
         }
         match listener.accept() {
-            Ok(stream) => break stream,
+            Ok(stream) => {
+                let child = match pending.take() {
+                    Some(child) => Some(child),
+                    None => match spawn_bridge_child(label, command, kind, stderr_tail) {
+                        Ok(child) => Some(child),
+                        Err(error) => {
+                            tracing::warn!(%error, label, "command bridge respawn failed");
+                            None
+                        }
+                    },
+                };
+                if let Some((mut child, stdin, stdout)) = child {
+                    pump_command_connection(stream, stdin, stdout, stop);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                // An early child exit before anyone connects ends the
-                // bridge; the connect side then fails and the core backs
-                // off instead of hot-looping.
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    return;
+                // An early first-child exit before anyone connects ends
+                // the bridge; the connect side then fails and the core
+                // backs off instead of hot-looping.
+                if let Some((child, _, _)) = pending.as_mut() {
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        return;
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             Err(error) => {
                 tracing::warn!(%error, label, "command bridge listener failed");
-                let _ = child.kill();
-                let _ = child.wait();
+                if let Some((mut child, _, _)) = pending.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
                 return;
-            }
-        }
-    };
-    let upload_stop = Arc::new(AtomicBool::new(false));
-    let upload = {
-        let mut reader = match stream.try_clone() {
-            Ok(reader) => reader,
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return;
-            }
-        };
-        let upload_stop = Arc::clone(&upload_stop);
-        std::thread::spawn(move || {
-            let mut buffer = [0_u8; 16 * 1024];
-            loop {
-                if upload_stop.load(Ordering::Acquire) {
-                    break;
-                }
-                match reader.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => {
-                        if child_stdin.write_all(&buffer[..read]).is_err()
-                            || child_stdin.flush().is_err()
-                        {
-                            break;
-                        }
-                    }
-                }
-            }
-            // Closing stdin tells well-behaved bridges to exit.
-            drop(child_stdin);
-        })
-    };
-    let mut writer = stream;
-    let mut buffer = [0_u8; 16 * 1024];
-    loop {
-        if stop.load(Ordering::Acquire) {
-            break;
-        }
-        match child_stdout.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(read) => {
-                if writer.write_all(&buffer[..read]).is_err() || writer.flush().is_err() {
-                    break;
-                }
             }
         }
     }
-    upload_stop.store(true, Ordering::Release);
-    let _ = child.kill();
-    let _ = child.wait();
-    drop(writer);
-    let _ = upload.join();
 }
 
-impl TransportProvider for super::SavedCommandEndpoint {
+fn pump_command_connection(
+    mut stream: crate::ipc::LocalStream,
+    child_stdin: std::process::ChildStdin,
+    child_stdout: std::process::ChildStdout,
+    stop: &AtomicBool,
+) {
+    use interprocess::local_socket::traits::Stream as _;
+    use std::io::{Read as _, Write as _};
+    use std::sync::atomic::Ordering;
+
+    let (Ok(mut child_stdin), Ok(mut child_stdout)) = (
+        crate::platform::ChildPipe::new_writer(child_stdin),
+        crate::platform::ChildPipe::new_reader(child_stdout),
+    ) else {
+        return;
+    };
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
+    // Single-threaded nonblocking pump in both directions, so teardown
+    // (stop flag) and an early child exit are observed promptly instead
+    // of blocking in a read while the peer waits for EOF.
+    let mut to_child: std::collections::VecDeque<u8> = std::collections::VecDeque::new();
+    let mut to_stream: std::collections::VecDeque<u8> = std::collections::VecDeque::new();
+    let mut buffer = [0_u8; 16 * 1024];
+    let mut stream_open = true;
+    let mut child_open = true;
+    while !stop.load(Ordering::Acquire) && stream_open && child_open {
+        let mut progressed = false;
+        if to_child.len() < 256 * 1024 {
+            match stream.read(&mut buffer) {
+                Ok(0) => stream_open = false,
+                Ok(read) => {
+                    to_child.extend(&buffer[..read]);
+                    progressed = true;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => stream_open = false,
+            }
+        }
+        if to_stream.len() < 256 * 1024 {
+            match child_stdout.read(&mut buffer) {
+                Ok(0) => child_open = false,
+                Ok(read) => {
+                    to_stream.extend(&buffer[..read]);
+                    progressed = true;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => child_open = false,
+            }
+        }
+        if !to_child.is_empty() {
+            let chunk: Vec<u8> = to_child.iter().copied().collect();
+            match child_stdin.write(&chunk) {
+                Ok(written) => {
+                    to_child.drain(..written);
+                    progressed = true;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => child_open = false,
+            }
+        }
+        if !to_stream.is_empty() {
+            let chunk: Vec<u8> = to_stream.iter().copied().collect();
+            match stream.write(&chunk) {
+                Ok(written) => {
+                    to_stream.drain(..written);
+                    progressed = true;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => stream_open = false,
+            }
+        }
+        // Either side closing ends the connection: a dead child must
+        // surface as EOF to the client, and a gone client must not
+        // leave the child running.
+        if !progressed {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    // Flush what the child already said before closing, so a final
+    // response is not lost when the child exits right after writing it.
+    while !to_stream.is_empty() {
+        let chunk: Vec<u8> = to_stream.iter().copied().collect();
+        match stream.write(&chunk) {
+            Ok(written) => {
+                to_stream.drain(..written);
+            }
+            Err(_) => break,
+        }
+    }
+    drop(child_stdin);
+    drop(stream);
+}
+impl TransportProvider for SavedCommandEndpoint {
     fn kind(&self) -> &'static str {
         "command"
     }
