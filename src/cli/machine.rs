@@ -106,14 +106,73 @@ fn list(args: &[String]) -> std::io::Result<i32> {
         println!("No saved machines.");
         return Ok(0);
     }
-    for row in rows {
-        let state = if row.enabled { "enabled" } else { "disabled" };
-        println!(
-            "{}\t{}\t{}\t{}\t{}\t{}",
-            row.id, row.label, row.kind, row.target, row.session, state
-        );
-    }
+    print_table(
+        &["ID", "LABEL", "KIND", "TARGET", "SESSION", "STATE"],
+        &rows
+            .iter()
+            .map(|row| {
+                vec![
+                    row.id.to_owned(),
+                    row.label.to_owned(),
+                    row.kind.to_owned(),
+                    row.target.clone().into_owned(),
+                    if row.session.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        row.session.to_owned()
+                    },
+                    if row.enabled { "enabled" } else { "disabled" }.to_owned(),
+                ]
+            })
+            .collect::<Vec<_>>(),
+    );
     Ok(0)
+}
+
+/// Prints rows as a plain aligned table: a header line, then one line per
+/// row, with each column padded to its widest cell and separated by two
+/// spaces. The last column is not padded, so lines carry no trailing
+/// whitespace. Scripted consumers should use `--json` instead.
+fn print_table(headers: &[&str], rows: &[Vec<String>]) {
+    for line in format_table(headers, rows) {
+        println!("{line}");
+    }
+}
+
+fn format_table(headers: &[&str], rows: &[Vec<String>]) -> Vec<String> {
+    let widths = headers
+        .iter()
+        .enumerate()
+        .map(|(column, header)| {
+            rows.iter()
+                .map(|row| row[column].chars().count())
+                .max()
+                .unwrap_or(0)
+                .max(header.chars().count())
+        })
+        .collect::<Vec<_>>();
+    let render = |cells: &[String]| {
+        cells
+            .iter()
+            .enumerate()
+            .map(|(column, cell)| {
+                if column + 1 == cells.len() {
+                    cell.clone()
+                } else {
+                    format!("{cell:<width$}", width = widths[column])
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("  ")
+    };
+    let mut lines = vec![render(
+        &headers
+            .iter()
+            .map(|header| header.to_string())
+            .collect::<Vec<_>>(),
+    )];
+    lines.extend(rows.iter().map(|row| render(row)));
+    lines
 }
 
 #[derive(Serialize)]
@@ -201,15 +260,22 @@ fn status(args: &[String]) -> std::io::Result<i32> {
             "{}",
             serde_json::to_string_pretty(&rows).map_err(std::io::Error::other)?
         );
+    } else if rows.is_empty() {
+        println!("No saved machines.");
     } else {
-        for row in &rows {
-            println!("{}\t{}\t{}", row.id, row.label, row.status);
+        let lines = format_table(
+            &["ID", "LABEL", "STATUS"],
+            &rows
+                .iter()
+                .map(|row| vec![row.id.clone(), row.label.clone(), row.status.to_owned()])
+                .collect::<Vec<_>>(),
+        );
+        println!("{}", lines[0]);
+        for (row, line) in rows.iter().zip(&lines[1..]) {
+            println!("{line}");
             if let Some(error) = &row.error {
                 println!("  {}", error.escape_debug());
             }
-        }
-        if rows.is_empty() {
-            println!("No saved machines.");
         }
     }
     Ok(i32::from(rows.iter().any(|row| row.error.is_some())))
@@ -733,6 +799,42 @@ fn store_catalog(catalog: &EndpointCatalog) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_aligns_columns_under_a_header() {
+        let lines = format_table(
+            &["ID", "LABEL", "KIND", "TARGET", "SESSION", "STATE"],
+            &[
+                vec![
+                    "e901bdc9".into(),
+                    "phone-ts".into(),
+                    "ssh".into(),
+                    "phone-ts".into(),
+                    "default".into(),
+                    "enabled".into(),
+                ],
+                vec![
+                    "a2851e72".into(),
+                    "muse".into(),
+                    "socket".into(),
+                    "/home/michi/.config/herdr-muse/herdr.sock".into(),
+                    "-".into(),
+                    "enabled".into(),
+                ],
+            ],
+        );
+        assert_eq!(
+            lines,
+            vec![
+                "ID        LABEL     KIND    TARGET                                     SESSION  STATE",
+                "e901bdc9  phone-ts  ssh     phone-ts                                   default  enabled",
+                "a2851e72  muse      socket  /home/michi/.config/herdr-muse/herdr.sock  -        enabled",
+            ]
+        );
+        for line in &lines {
+            assert_eq!(line.trim_end(), line, "no trailing whitespace: {line:?}");
+        }
+    }
 
     #[test]
     fn add_parser_preserves_values_across_argument_orders() {
