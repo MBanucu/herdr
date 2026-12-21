@@ -1025,10 +1025,11 @@ impl ClientShellState {
             let Ok(profile_id) = crate::client::endpoint::ProfileId::parse(saved.profile_id) else {
                 continue;
             };
-            let endpoint_id = if saved.kind.as_deref() == Some("socket") {
-                ClientEndpointId::Socket(profile_id)
-            } else {
-                ClientEndpointId::Ssh(profile_id)
+            let endpoint_id = match saved.kind.as_deref() {
+                Some("socket") => ClientEndpointId::Socket(profile_id),
+                Some("command") => ClientEndpointId::Command(profile_id),
+                // Absent in older preference files, which only had SSH.
+                _ => ClientEndpointId::Ssh(profile_id),
             };
             remote_collapsed_groups
                 .entry(endpoint_id)

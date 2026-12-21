@@ -57,6 +57,7 @@ pub(super) fn apply_profiles(
     }
     catalog.ssh = profiles.ssh;
     catalog.socket = profiles.socket;
+    catalog.command = profiles.command;
     if active_removed {
         endpoints.select_unavailable_local();
         catalog.select_local();

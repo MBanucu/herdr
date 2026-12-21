@@ -934,6 +934,35 @@ mod tests {
     }
 
     #[test]
+    fn live_catalog_reconciles_command_profiles() {
+        let now = Instant::now();
+        let mut profile = super::super::SavedCommandEndpoint {
+            id: ProfileId::parse("0123456789abcdef0123456789abcdee").unwrap(),
+            label: "bridge".into(),
+            command: vec!["socat".into(), "-".into()],
+            enabled: true,
+        };
+        let id = ClientEndpointId::Command(profile.id.clone());
+        let mut supervisors = EndpointSupervisors::new(&[], now);
+        assert!(supervisors
+            .reconcile_profiles(&[TransportProfile::Command(profile.clone())], now)
+            .is_empty());
+        supervisors.endpoints.get_mut(&id).unwrap().generation = Some(7);
+        // A rename preserves the live connection; a command change retires it.
+        profile.label = "renamed".into();
+        assert!(supervisors
+            .reconcile_profiles(&[TransportProfile::Command(profile.clone())], now)
+            .is_empty());
+        assert_eq!(supervisors.endpoints[&id].generation, Some(7));
+        profile.command = vec!["nc".into(), "-U".into(), "/tmp/x.sock".into()];
+        assert_eq!(
+            supervisors.reconcile_profiles(&[TransportProfile::Command(profile)], now),
+            vec![id.clone()]
+        );
+        assert_eq!(supervisors.endpoints[&id].generation, None);
+    }
+
+    #[test]
     fn live_catalog_reconciles_socket_profiles_without_touching_local() {
         let now = Instant::now();
         let mut profile = super::super::SavedSocketEndpoint {

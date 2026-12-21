@@ -14,6 +14,8 @@ const MAX_PROFILES: usize = 64;
 pub(crate) const MAX_LABEL_BYTES: usize = 128;
 const MAX_TARGET_BYTES: usize = 1024;
 const MAX_SOCKET_PATH_BYTES: usize = 1024;
+const MAX_COMMAND_ARGS: usize = 64;
+const MAX_COMMAND_ARG_BYTES: usize = 1024;
 
 fn validate_label(kind: &str, label: &str) -> Result<(), String> {
     if label.trim().is_empty() {
@@ -153,6 +155,56 @@ impl SavedSocketEndpoint {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct SavedCommandEndpoint {
+    pub(crate) id: ProfileId,
+    pub(crate) label: String,
+    /// Command argv, executed directly without a shell. The command must
+    /// bridge the herdr client protocol over its stdin/stdout; it is told
+    /// which protocol is expected through `HERDR_BRIDGE_KIND`
+    /// (`client` for the TUI stream, `api` for `--machine` commands).
+    pub(crate) command: Vec<String>,
+    pub(crate) enabled: bool,
+}
+
+impl SavedCommandEndpoint {
+    pub(crate) fn new(label: impl Into<String>, command: Vec<String>) -> Result<Self, String> {
+        let profile = Self {
+            id: ProfileId::generate(),
+            label: label.into(),
+            command,
+            enabled: true,
+        };
+        profile.validate()?;
+        Ok(profile)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        ProfileId::parse(self.id.to_string())?;
+        validate_label("command", &self.label)?;
+        if self.command.is_empty() {
+            return Err("command endpoint requires a command to run".into());
+        }
+        if self.command.len() > MAX_COMMAND_ARGS {
+            return Err(format!(
+                "command endpoint accepts at most {MAX_COMMAND_ARGS} arguments"
+            ));
+        }
+        for arg in &self.command {
+            if arg.is_empty() {
+                return Err("command endpoint arguments cannot be empty".into());
+            }
+            if arg.len() > MAX_COMMAND_ARG_BYTES || arg.chars().any(char::is_control) {
+                return Err(format!(
+                    "command endpoint arguments must be at most {MAX_COMMAND_ARG_BYTES} bytes and contain no control characters"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct EndpointCatalog {
     pub(crate) version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -161,6 +213,8 @@ pub(crate) struct EndpointCatalog {
     pub(crate) ssh: Vec<SavedSshEndpoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) socket: Vec<SavedSocketEndpoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) command: Vec<SavedCommandEndpoint>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -177,6 +231,7 @@ impl Default for EndpointCatalog {
             selected_profile: None,
             ssh: Vec::new(),
             socket: Vec::new(),
+            command: Vec::new(),
         }
     }
 }
@@ -192,13 +247,14 @@ impl EndpointCatalog {
     }
 
     /// Every saved profile as the unified provider shape core code uses.
-    /// Kind order is catalog order within each kind: SSH, then socket.
+    /// Kind order is catalog order within each kind: SSH, socket, command.
     pub(crate) fn profiles(&self) -> Vec<TransportProfile> {
         self.ssh
             .iter()
             .cloned()
             .map(TransportProfile::Ssh)
             .chain(self.socket.iter().cloned().map(TransportProfile::Socket))
+            .chain(self.command.iter().cloned().map(TransportProfile::Command))
             .collect()
     }
 
@@ -330,6 +386,23 @@ impl EndpointCatalog {
         Ok(id)
     }
 
+    pub(crate) fn add_command(
+        &mut self,
+        label: impl Into<String>,
+        command: Vec<String>,
+    ) -> Result<ProfileId, String> {
+        if self.command.len() >= MAX_PROFILES {
+            return Err(format!(
+                "at most {MAX_PROFILES} command endpoints can be saved"
+            ));
+        }
+        let profile = SavedCommandEndpoint::new(label, command)?;
+        self.check_new_label(&profile.label)?;
+        let id = profile.id.clone();
+        self.command.push(profile);
+        Ok(id)
+    }
+
     pub(crate) fn rename_profile(
         &mut self,
         id: &ProfileId,
@@ -364,17 +437,25 @@ impl EndpointCatalog {
             self.socket[index] = renamed;
             return Ok(true);
         }
+        if let Some(index) = self.command.iter().position(|profile| &profile.id == id) {
+            let mut renamed = self.command[index].clone();
+            renamed.label = label;
+            renamed.validate()?;
+            self.command[index] = renamed;
+            return Ok(true);
+        }
         Ok(false)
     }
 
     pub(crate) fn remove_profile(&mut self, id: &ProfileId) -> bool {
-        let previous_len = self.ssh.len() + self.socket.len();
+        let previous_len = self.ssh.len() + self.socket.len() + self.command.len();
         self.ssh.retain(|profile| &profile.id != id);
         self.socket.retain(|profile| &profile.id != id);
+        self.command.retain(|profile| &profile.id != id);
         if self.selected_profile.as_ref() == Some(id) {
             self.selected_profile = None;
         }
-        self.ssh.len() + self.socket.len() != previous_len
+        self.ssh.len() + self.socket.len() + self.command.len() != previous_len
     }
 
     pub(crate) fn select_local(&mut self) {
@@ -388,7 +469,8 @@ impl EndpointCatalog {
                 true
             }
             super::ClientEndpointId::Ssh(profile_id)
-            | super::ClientEndpointId::Socket(profile_id) => self.select_profile(profile_id),
+            | super::ClientEndpointId::Socket(profile_id)
+            | super::ClientEndpointId::Command(profile_id) => self.select_profile(profile_id),
         }
     }
 
@@ -417,6 +499,9 @@ impl EndpointCatalog {
         } else if let Some(profile) = self.socket.iter_mut().find(|profile| &profile.id == id) {
             profile.enabled = enabled;
             true
+        } else if let Some(profile) = self.command.iter_mut().find(|profile| &profile.id == id) {
+            profile.enabled = enabled;
+            true
         } else {
             false
         };
@@ -433,7 +518,10 @@ impl EndpointCatalog {
                 self.version
             ));
         }
-        if self.ssh.len() > MAX_PROFILES || self.socket.len() > MAX_PROFILES {
+        if self.ssh.len() > MAX_PROFILES
+            || self.socket.len() > MAX_PROFILES
+            || self.command.len() > MAX_PROFILES
+        {
             return Err(format!(
                 "endpoint catalog contains more than {MAX_PROFILES} profiles of one kind"
             ));
@@ -446,6 +534,20 @@ impl EndpointCatalog {
             }
         }
         for profile in &self.socket {
+            profile.validate()?;
+            if !ids.insert(profile.id.clone()) {
+                return Err(format!("duplicate endpoint profile id {}", profile.id));
+            }
+            if self.profiles().iter().any(|existing| {
+                existing.profile_id() != &profile.id && existing.label() == profile.label
+            }) {
+                return Err(format!(
+                    "duplicate machine label '{}' across endpoint kinds",
+                    profile.label
+                ));
+            }
+        }
+        for profile in &self.command {
             profile.validate()?;
             if !ids.insert(profile.id.clone()) {
                 return Err(format!("duplicate endpoint profile id {}", profile.id));
@@ -658,6 +760,44 @@ mod tests {
         assert_eq!(catalog.ssh[0].session, original.session);
         assert!(catalog.rename_profile(&id, "\n").is_err());
         assert_eq!(catalog.ssh[0].label, "New");
+    }
+
+    #[test]
+    fn command_profiles_roundtrip_and_collide_across_kinds() {
+        let path = path("command-roundtrip");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        let mut catalog = EndpointCatalog::default();
+        catalog.add_ssh("phone", "phone-ts", "default").unwrap();
+        catalog
+            .add_socket("muse", "/tmp/herdr-muse/herdr.sock")
+            .unwrap();
+        let id = catalog
+            .add_command(
+                "bridge",
+                vec![
+                    "socat".into(),
+                    "-".into(),
+                    "UNIX-CONNECT:/tmp/x.sock".into(),
+                ],
+            )
+            .unwrap();
+        // Labels stay unique across all three kinds.
+        assert!(catalog.add_command("phone", vec!["true".into()]).is_err());
+        assert!(catalog.add_socket("bridge", "/tmp/y.sock").is_err());
+        assert!(catalog.rename_profile(&id, "muse").is_err());
+        assert!(catalog.select_profile(&id));
+        catalog.store_to_path(&path).unwrap();
+        let loaded = EndpointCatalog::load_from_path(&path).unwrap();
+        assert_eq!(loaded, catalog);
+        assert_eq!(loaded.command[0].command.len(), 3);
+        assert_eq!(
+            loaded.selected_endpoint_id(),
+            super::super::ClientEndpointId::Command(id.clone())
+        );
+        // Invalid command configs are rejected.
+        assert!(catalog.add_command("empty", vec![]).is_err());
+        assert!(catalog.add_command("ctrl", vec!["echo\n".into()]).is_err());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

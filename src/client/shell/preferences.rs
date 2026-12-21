@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct ClientRemoteCollapsedGroups {
     pub(super) profile_id: String,
-    /// Endpoint kind ("ssh" or "socket"); absent in older preference files,
+    /// Provider kind ("socket", "command", ...); absent in older preference files,
     /// which only ever contained SSH profiles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) kind: Option<String>,

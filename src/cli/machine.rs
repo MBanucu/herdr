@@ -13,6 +13,7 @@ const HELP: &str = "Usage:
   herdr machine reconnect <label-or-id>
   herdr machine add <ssh-target> [--label <label>] [--remote-session <name>]
   herdr machine add --socket <api-socket-path> [--label <label>]
+  herdr machine add [--label <label>] --command <command> [args...]
   herdr machine rename <profile-id> --label <label>
   herdr machine remove <profile-id>
   herdr machine enable <profile-id>
@@ -25,10 +26,17 @@ Adding a socket machine only saves the path of a server API socket, for
 example one forwarded from another machine; the socket does not need to exist
 yet, and open clients reconnect when it appears. Herdr does not create or
 manage the forward itself.
+Adding a command machine saves a command argv (everything after --command,
+executed directly without a shell) that bridges the Herdr client protocol
+over its stdin/stdout, for example a socat or ssh bridge. The command is
+spawned per connection and killed when the connection ends; it receives
+HERDR_BRIDGE_KIND=client for the TUI stream and =api for --machine
+commands, so one wrapper can serve both. Its stderr is captured for
+diagnostics and never mixed into the protocol stream.
 Changes apply automatically to open local Herdr clients.
 Removing or disabling a machine leaves its remote sessions running.
 Saved machines contain only a label, an SSH target with explicit Herdr
-session or a socket path, and enabled state.
+session, a socket path, or a command argv, and enabled state.
 SSH credentials and key material remain owned by OpenSSH.";
 
 #[derive(Serialize)]
@@ -309,6 +317,7 @@ fn reconnect(args: &[String]) -> std::io::Result<i32> {
 struct AddArgs {
     target: Option<String>,
     socket: Option<String>,
+    command: Option<Vec<String>>,
     label: Option<String>,
     session: Option<String>,
 }
@@ -317,10 +326,24 @@ fn parse_add_args(args: &[String]) -> Result<AddArgs, String> {
     let args = super::expand_equals_args(args, &["--label", "--remote-session", "--socket"]);
     let mut target = None;
     let mut socket = None;
+    let mut command = None;
     let mut label = None;
     let mut session = None;
     let mut index = 0;
     while index < args.len() {
+        if args[index] == "--command" {
+            // Everything after --command is the command argv verbatim, so
+            // it must be the last option; --label goes before it.
+            if command.is_some() {
+                return Err("--command can only be specified once".into());
+            }
+            let argv = args[index + 1..].to_vec();
+            if argv.is_empty() {
+                return Err("missing command after --command".into());
+            }
+            command = Some(argv);
+            break;
+        }
         let (name, value) = match args[index].as_str() {
             "--label" | "--remote-session" | "--socket" => {
                 let Some(value) = args.get(index + 1) else {
@@ -354,21 +377,35 @@ fn parse_add_args(args: &[String]) -> Result<AddArgs, String> {
             _ => unreachable!("validated machine add option"),
         }
     }
-    if socket.is_some() && target.is_some() {
-        return Err("machine add takes either an SSH target or --socket <path>, not both".into());
+    if [target.is_some(), socket.is_some(), command.is_some()]
+        .iter()
+        .filter(|present| **present)
+        .count()
+        > 1
+    {
+        return Err(
+            "machine add takes one of an SSH target, --socket <path>, or --command <command...>"
+                .into(),
+        );
     }
     if socket.is_some() && session.is_some() {
         return Err("--remote-session does not apply to a socket machine".into());
     }
-    if target.is_none() && socket.is_none() {
+    if command.is_some() && session.is_some() {
+        return Err("--remote-session does not apply to a command machine".into());
+    }
+    if target.is_none() && socket.is_none() && command.is_none() {
         return Err(
-            "usage: herdr machine add <ssh-target> [--label <label>] [--remote-session <name>]\n       herdr machine add --socket <api-socket-path> [--label <label>]"
+            "usage: herdr machine add <ssh-target> [--label <label>] [--remote-session <name>]
+       herdr machine add --socket <api-socket-path> [--label <label>]
+       herdr machine add [--label <label>] --command <command> [args...]"
                 .to_owned(),
         );
     }
     Ok(AddArgs {
         target,
         socket,
+        command,
         label,
         session,
     })
@@ -458,10 +495,45 @@ fn add_socket(socket: &str, label: Option<String>) -> std::io::Result<i32> {
     Ok(0)
 }
 
+/// Names a command machine after the command's program basename.
+fn default_command_label(command: &[String]) -> String {
+    let program = command.first().map(String::as_str).unwrap_or("command");
+    let base = program
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(program);
+    base.to_owned()
+}
+
+fn add_command(command: Vec<String>, label: Option<String>) -> std::io::Result<i32> {
+    let label_is_default = label.is_none();
+    let label = label.unwrap_or_else(|| default_command_label(&command));
+    let mut catalog = load_catalog()?;
+    if label_is_default {
+        if let Err(error) = check_default_label(&catalog, &label) {
+            eprintln!("error: {error}");
+            return Ok(2);
+        }
+    }
+    let id = match catalog.add_command(label, command.clone()) {
+        Ok(id) => id,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return Ok(2);
+        }
+    };
+    store_catalog(&catalog)?;
+    println!("Saved command machine {id}: {}", command.join(" "));
+    println!("Open Herdr clients connect automatically.");
+    Ok(0)
+}
+
 fn add(args: &[String]) -> std::io::Result<i32> {
     let AddArgs {
         target,
         socket,
+        command,
         label,
         session,
     } = match parse_add_args(args) {
@@ -473,6 +545,9 @@ fn add(args: &[String]) -> std::io::Result<i32> {
     };
     if let Some(socket) = socket {
         return add_socket(&socket, label);
+    }
+    if let Some(command) = command {
+        return add_command(command, label);
     }
     let Some(target) = target else {
         eprintln!(
@@ -821,12 +896,51 @@ mod tests {
                 AddArgs {
                     target: Some("workstation.coder".into()),
                     socket: None,
+                    command: None,
                     label: Some("coder".into()),
                     session: session.map(str::to_owned),
                 },
                 "{args:?}"
             );
         }
+    }
+
+    #[test]
+    fn add_parser_captures_command_argv_verbatim() {
+        let parsed = parse_add_args(&[
+            "--label".to_owned(),
+            "bridge".to_owned(),
+            "--command".to_owned(),
+            "socat".to_owned(),
+            "-".to_owned(),
+            "UNIX-CONNECT:/tmp/x.sock".to_owned(),
+        ])
+        .unwrap();
+        assert_eq!(parsed.label.as_deref(), Some("bridge"));
+        assert_eq!(
+            parsed.command,
+            Some(vec![
+                "socat".to_owned(),
+                "-".to_owned(),
+                "UNIX-CONNECT:/tmp/x.sock".to_owned()
+            ])
+        );
+        assert_eq!(parsed.target, None);
+        assert_eq!(parsed.socket, None);
+        // Mixed forms and empty commands are rejected.
+        for args in [
+            vec!["host", "--command", "true"],
+            vec!["--socket", "/tmp/x.sock", "--command", "true"],
+            vec!["--command"],
+            vec!["--remote-session", "agents", "--command", "true"],
+        ] {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            assert!(parse_add_args(&args).is_err(), "{args:?}");
+        }
+        assert_eq!(
+            default_command_label(&["/usr/bin/socat".to_owned()]),
+            "socat"
+        );
     }
 
     #[test]

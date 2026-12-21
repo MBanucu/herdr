@@ -4,7 +4,7 @@ use super::{json_flag, option};
 
 pub(super) fn command() -> Command {
     Command::new("machine")
-        .about("Manage saved SSH and socket machines")
+        .about("Manage saved SSH, socket, and command machines")
         .subcommand(
             Command::new("list")
                 .about("List saved machines")
@@ -23,7 +23,7 @@ pub(super) fn command() -> Command {
         )
         .subcommand(
             Command::new("add")
-                .about("Prepare the remote Herdr server and save an SSH machine, or save a socket machine with --socket")
+                .about("Prepare the remote Herdr server and save an SSH machine, or save a socket or command machine")
                 .arg(
                     Arg::new("ssh-target").value_name("SSH_TARGET"),
                 )
@@ -35,6 +35,14 @@ pub(super) fn command() -> Command {
                 .arg(option("socket", "API_SOCKET_PATH").help(
                     "Save a socket machine for this server API socket path instead of an SSH target",
                 ))
+                .arg(
+                    Arg::new("command")
+                        .long("command")
+                        .value_name("COMMAND")
+                        .num_args(1..)
+                        .allow_hyphen_values(true)
+                        .help("Save a command machine: everything after --command is the argv bridging the client protocol over stdin/stdout"),
+                )
                 .arg(
                     option("remote-session", "NAME")
                         .help("Select a session explicitly (default without an interactive terminal)"),

@@ -65,9 +65,11 @@ impl ClientShellState {
             .iter()
             .filter_map(|(endpoint_id, groups)| {
                 let profile_id = endpoint_id.profile_id()?;
+                // SSH is the historical default and stays absent in the
+                // file; every other kind records its provider kind name.
                 let kind = match endpoint_id {
-                    ClientEndpointId::Socket(_) => Some("socket".to_owned()),
-                    _ => None,
+                    ClientEndpointId::Ssh(_) | ClientEndpointId::Local => None,
+                    other => Some(other.kind_name().to_owned()),
                 };
                 let mut collapsed_groups = groups.iter().cloned().collect::<Vec<_>>();
                 collapsed_groups.sort();

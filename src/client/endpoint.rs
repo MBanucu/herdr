@@ -77,6 +77,7 @@ pub(crate) enum ClientEndpointId {
     Local,
     Ssh(ProfileId),
     Socket(ProfileId),
+    Command(ProfileId),
 }
 
 impl ClientEndpointId {
@@ -87,7 +88,19 @@ impl ClientEndpointId {
     pub(crate) fn profile_id(&self) -> Option<&ProfileId> {
         match self {
             Self::Local => None,
-            Self::Ssh(profile_id) | Self::Socket(profile_id) => Some(profile_id),
+            Self::Ssh(profile_id) | Self::Socket(profile_id) | Self::Command(profile_id) => {
+                Some(profile_id)
+            }
+        }
+    }
+
+    /// Transport kind name, or "local". Matches the provider kind strings.
+    pub(crate) fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Ssh(_) => "ssh",
+            Self::Socket(_) => "socket",
+            Self::Command(_) => "command",
         }
     }
 
@@ -96,6 +109,7 @@ impl ClientEndpointId {
             Self::Local => "local".into(),
             Self::Ssh(profile_id) => format!("ssh:{profile_id}"),
             Self::Socket(profile_id) => format!("socket:{profile_id}"),
+            Self::Command(profile_id) => format!("command:{profile_id}"),
         }
     }
 }

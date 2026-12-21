@@ -662,7 +662,7 @@ fn main() -> io::Result<()> {
             ),
             (
                 "herdr machine <subcommand>",
-                "Manage saved SSH and socket machines",
+                "Manage saved SSH, socket, and command machines",
             ),
             (
                 "herdr api <subcommand>",

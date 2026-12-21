@@ -10,9 +10,9 @@ use interprocess::local_socket::traits::Stream as _;
 pub(crate) type LocalListener = interprocess::local_socket::Listener;
 pub(crate) type LocalStream = interprocess::local_socket::Stream;
 #[cfg(unix)]
-type PrivateLocalListener = LocalListener;
+pub(crate) type PrivateLocalListener = LocalListener;
 #[cfg(windows)]
-type PrivateLocalListener = crate::platform::PrivateLocalListener;
+pub(crate) type PrivateLocalListener = crate::platform::PrivateLocalListener;
 
 pub(crate) enum LocalStreamRead {
     Data,

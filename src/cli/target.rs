@@ -16,9 +16,23 @@ thread_local! {
 /// its API bridge with stale-metadata recovery.
 pub(super) type ResolvedMachine = TransportProfile;
 
+enum MachineBridge {
+    Ssh(crate::remote::SavedSshApiBridge),
+    Command(crate::client::endpoint::CommandBridge),
+}
+
+impl MachineBridge {
+    fn socket_path(&self) -> &std::path::Path {
+        match self {
+            Self::Ssh(bridge) => bridge.socket_path(),
+            Self::Command(bridge) => bridge.socket_path(),
+        }
+    }
+}
+
 struct MachineTarget {
     profile: ResolvedMachine,
-    bridge: Option<crate::remote::SavedSshApiBridge>,
+    bridge: Option<MachineBridge>,
     #[cfg(test)]
     client_override: Option<ApiClient>,
 }
@@ -83,11 +97,35 @@ pub(super) fn api_client() -> io::Result<ApiClient> {
         if let Some(path) = target.profile.direct_api_socket() {
             return Ok(ApiClient::for_target(ConnectionTarget::SocketPath(path)));
         }
+        if let ResolvedMachine::Command(profile) = &target.profile {
+            if target.bridge.is_none() {
+                target.bridge = Some(MachineBridge::Command(
+                    crate::client::endpoint::CommandBridge::start(
+                        &profile.label,
+                        &profile.command,
+                        crate::client::endpoint::BridgeKind::Api,
+                    )
+                    .map_err(|error| {
+                        io::Error::new(
+                            error.kind(),
+                            format!("machine '{}': {error}", profile.label),
+                        )
+                    })?,
+                ));
+            }
+            let bridge = target
+                .bridge
+                .as_ref()
+                .ok_or_else(|| io::Error::other("machine bridge unavailable"))?;
+            return Ok(ApiClient::for_target(ConnectionTarget::SocketPath(
+                bridge.socket_path().to_owned(),
+            )));
+        }
         let ResolvedMachine::Ssh(profile) = &target.profile else {
             return Err(io::Error::other("machine bridge unavailable"));
         };
         if target.bridge.is_none() {
-            target.bridge = Some(
+            target.bridge = Some(MachineBridge::Ssh(
                 crate::remote::SavedSshApiBridge::start(
                     profile.id.as_str(),
                     &profile.target,
@@ -101,7 +139,7 @@ pub(super) fn api_client() -> io::Result<ApiClient> {
                         format!("machine '{}': {error}", profile.label),
                     )
                 })?,
-            );
+            ));
         }
         let bridge = target
             .bridge
@@ -134,7 +172,7 @@ pub(super) fn server_status(
         let Some(target) = target.as_mut() else {
             return Err(error);
         };
-        let Some(bridge) = target.bridge.as_ref() else {
+        let Some(MachineBridge::Ssh(bridge)) = target.bridge.as_ref() else {
             return Err(error);
         };
         let failure = bridge.reported_failure();
@@ -157,13 +195,13 @@ pub(super) fn server_status(
             profile.session.clone(),
         );
         target.bridge.take();
-        target.bridge = Some(crate::remote::SavedSshApiBridge::start(
+        target.bridge = Some(MachineBridge::Ssh(crate::remote::SavedSshApiBridge::start(
             &id,
             &ssh_target,
             &session,
             !stale_metadata,
             false,
-        )?);
+        )?));
         Ok(())
     })?;
     probe()
@@ -175,11 +213,18 @@ pub(super) fn remote_error(error: io::Error) -> io::Error {
         let Some(target) = target.as_ref() else {
             return error;
         };
-        let error = target
-            .bridge
-            .as_ref()
-            .and_then(|bridge| bridge.reported_failure())
-            .unwrap_or(error);
+        let error = match target.bridge.as_ref() {
+            Some(MachineBridge::Ssh(bridge)) => bridge.reported_failure().unwrap_or(error),
+            Some(MachineBridge::Command(bridge)) => {
+                let tail = bridge.stderr_tail();
+                if tail.is_empty() {
+                    error
+                } else {
+                    io::Error::new(error.kind(), format!("{error}; command stderr: {tail}"))
+                }
+            }
+            None => error,
+        };
         let context = if target.profile.session_description().is_empty() {
             format!("machine '{}'", target.profile.label())
         } else if target.profile.kind() == "ssh" {
