@@ -830,8 +830,20 @@ fn pane_restore_startup<'a>(
     // resumable agent session and resume is enabled, do not replay saved pane
     // presentation history into that terminal, even when this pane is a
     // duplicate suppressed by session de-duplication.
+    // A fresh-opencode resume is a placeholder for a pane with no session
+    // yet; a persisted session always wins over it. It also carries no
+    // session identity, so fresh panes are never duplicates of each other.
+    let fresh_opencode = reported_resume.is_some_and(|resume| {
+        crate::agent_resume::is_fresh_opencode_resume(&resume.source, &resume.agent, &resume.argv)
+    });
     let restore_plan = if !agent_restore.enabled {
         None
+    } else if fresh_opencode {
+        session
+            .and_then(|session| restore_plan_for_snapshot(session, true))
+            .or_else(|| {
+                reported_resume.map(|resume| reported_resume_from_snapshot(resume).plan(cwd))
+            })
     } else if let Some(resume) = reported_resume {
         Some(reported_resume_from_snapshot(resume).plan(cwd))
     } else {
@@ -842,17 +854,22 @@ fn pane_restore_startup<'a>(
     // launch the same native agent session. The caller rolls this reservation
     // back if runtime spawn fails before any agent process is started.
     let mut reserved_agent_session = None;
-    let duplicate_agent_session = restore_plan.as_ref().is_some_and(|plan| {
-        if agent_restore
-            .resumed_sessions
-            .insert(plan.dedupe_key.clone())
-        {
-            reserved_agent_session = Some(plan.dedupe_key.clone());
-            false
-        } else {
-            true
-        }
-    });
+    let fresh_plan_chosen = fresh_opencode
+        && restore_plan
+            .as_ref()
+            .is_some_and(|plan| plan.argv == ["opencode"]);
+    let duplicate_agent_session = !fresh_plan_chosen
+        && restore_plan.as_ref().is_some_and(|plan| {
+            if agent_restore
+                .resumed_sessions
+                .insert(plan.dedupe_key.clone())
+            {
+                reserved_agent_session = Some(plan.dedupe_key.clone());
+                false
+            } else {
+                true
+            }
+        });
     let restore_plan = if duplicate_agent_session {
         None
     } else {
@@ -1399,6 +1416,59 @@ mod tests {
         assert_eq!(startup.initial_history_ansi, Some("RESTORED_HISTORY\r\n"));
         assert!(!startup.duplicate_agent_session);
         assert!(resumed.is_empty());
+    }
+
+    #[test]
+    fn pane_restore_startup_fresh_opencode_relaunches_and_session_wins() {
+        let fresh = super::super::snapshot::PaneAgentResumeSnapshot {
+            source: "herdr:opencode".into(),
+            agent: "opencode".into(),
+            argv: vec!["opencode".into()],
+        };
+        let mut resumed = HashSet::new();
+        let mut agent_restore = AgentRestoreState {
+            enabled: true,
+            resumed_sessions: &mut resumed,
+        };
+        let project = std::path::Path::new("/project");
+
+        // Two fresh opencode panes in the same directory both relaunch:
+        // a fresh resume has no session identity to deduplicate.
+        for _ in 0..2 {
+            let startup =
+                pane_restore_startup(None, Some(&fresh), project, None, &mut agent_restore);
+            let plan = startup.restore_plan.expect("fresh opencode plan");
+            assert_eq!(plan.agent, "opencode");
+            assert_eq!(plan.argv, vec!["opencode"]);
+            assert!(!startup.duplicate_agent_session);
+        }
+
+        // With a persisted session, the session resume wins over the
+        // fresh placeholder and still deduplicates.
+        let session = super::super::snapshot::PaneAgentSessionSnapshot {
+            source: "herdr:opencode".into(),
+            agent: "opencode".into(),
+            kind: crate::agent_resume::AgentSessionRefKind::Id,
+            value: "ses_example".into(),
+        };
+        let startup = pane_restore_startup(
+            Some(&session),
+            Some(&fresh),
+            project,
+            None,
+            &mut agent_restore,
+        );
+        let plan = startup.restore_plan.expect("session plan");
+        assert_eq!(plan.argv, vec!["opencode", "--session", "ses_example"]);
+        let duplicate = pane_restore_startup(
+            Some(&session),
+            Some(&fresh),
+            project,
+            None,
+            &mut agent_restore,
+        );
+        assert!(duplicate.restore_plan.is_none());
+        assert!(duplicate.duplicate_agent_session);
     }
 
     #[test]

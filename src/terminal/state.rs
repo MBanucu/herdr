@@ -444,6 +444,7 @@ impl TerminalState {
         }
         if self.program_status == status {
             self.program_status_observed_at = Some(observed_at);
+            self.reconcile_fresh_opencode_resume();
             return None;
         }
         let now = Instant::now();
@@ -467,6 +468,7 @@ impl TerminalState {
         if agent_released {
             self.clear_agent_name();
         }
+        self.reconcile_fresh_opencode_resume();
         Some(TerminalStateMutation {
             effective_state_change: self.recompute_effective_state(
                 previous_agent_label,
@@ -569,6 +571,7 @@ impl TerminalState {
             {
                 self.detected_agent = agent;
             }
+            self.reconcile_fresh_opencode_resume();
             return TerminalStateMutation {
                 effective_state_change: self.recompute_effective_state(
                     previous_agent_label,
@@ -828,6 +831,7 @@ impl TerminalState {
         {
             self.agent_process_acquisition_pending = false;
         }
+        self.reconcile_fresh_opencode_resume();
         TerminalStateMutation {
             effective_state_change,
             session_ref_changed: previous_session
@@ -993,6 +997,7 @@ impl TerminalState {
         {
             self.agent_process_acquisition_pending = false;
         }
+        self.reconcile_fresh_opencode_resume();
         Some(TerminalStateMutation {
             effective_state_change,
             session_ref_changed: previous_session != current_session,
@@ -1618,6 +1623,7 @@ impl TerminalState {
         session: crate::agent_resume::PersistedAgentSession,
     ) {
         self.persisted_agent_session = Some(session);
+        self.reconcile_fresh_opencode_resume();
     }
 
     pub fn set_managed_agent_launch_session(
@@ -1751,6 +1757,7 @@ impl TerminalState {
 
             if process_present {
                 self.clear_full_lifecycle_hook_suppression_for_detected_agent(None, known_agent);
+                self.reconcile_fresh_opencode_resume();
                 let current_session = self.current_session_identity_for_persistence();
                 return Some(TerminalStateMutation {
                     effective_state_change: self.recompute_effective_state(
@@ -1855,6 +1862,7 @@ impl TerminalState {
             self.managed_agent_launch_session = None;
         }
         self.persisted_agent_session = Some(persisted_session);
+        self.reconcile_fresh_opencode_resume();
         let current_session = self.current_session_identity_for_persistence();
         if previous_session.is_some() && previous_session != current_session {
             // Rebinding can expose a cached Working screen; only a fresh report ends acquisition.
@@ -2217,6 +2225,39 @@ impl TerminalState {
         if self.reported_resume != resume {
             self.reported_resume = resume;
             self.reported_resume_revision += 1;
+        }
+    }
+
+    /// Keep a fresh-opencode resume command in step with the pane.
+    ///
+    /// While opencode is present (detected process, OSC 7501 program
+    /// status, or its integration holding hook authority) but no session
+    /// has been reported yet, persist a plain `opencode` launch so a
+    /// server restart relaunches a fresh opencode instead of a shell.
+    /// Once a real session anchors, the session resume replaces it; once
+    /// opencode is gone, it is cleared so an exited agent is never
+    /// resurrected. A resume command reported by an agent itself is never
+    /// touched. Changes bump `reported_resume_revision`, which callers
+    /// already treat as session-dirty.
+    fn reconcile_fresh_opencode_resume(&mut self) {
+        let has_session = self.current_session_identity_for_persistence().is_some();
+        let opencode_present = self
+            .recent_agent_process_exit
+            .is_none_or(|exit| exit.agent != Agent::OpenCode)
+            && (self.agent_process_present(Some(Agent::OpenCode))
+                || self.hook_authority.as_ref().is_some_and(|authority| {
+                    authority.source == "herdr:opencode" && authority.agent_label == "opencode"
+                }));
+        if self
+            .reported_resume
+            .as_ref()
+            .is_some_and(|resume| resume.is_fresh_opencode())
+        {
+            if has_session || !opencode_present {
+                self.set_reported_resume(None);
+            }
+        } else if self.reported_resume.is_none() && opencode_present && !has_session {
+            self.set_reported_resume(Some(crate::agent_resume::fresh_opencode_resume()));
         }
     }
 
@@ -5537,6 +5578,98 @@ mod tests {
             )
             .expect("state report should be accepted under program status");
         assert!(!mutation.session_ref_changed);
+    }
+
+    #[test]
+    fn fresh_opencode_anchors_resume_until_session_reports() {
+        // A fresh opencode start screen has no session id yet; the pane
+        // must still persist a plain `opencode` resume so a server restart
+        // relaunches opencode instead of a shell. Once the first prompt
+        // creates a session and the integration reports it, the session
+        // resume replaces the fresh placeholder.
+        let mut terminal = test_terminal();
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Idle,
+                agent: Some(Agent::OpenCode),
+            }),
+            Instant::now(),
+        );
+        let resume = terminal
+            .reported_resume()
+            .expect("fresh opencode resume should anchor under program status");
+        assert!(resume.is_fresh_opencode());
+        assert_eq!(resume.argv, vec!["opencode"]);
+        assert!(terminal.persisted_agent_session.is_none());
+
+        let selected = terminal
+            .set_agent_session_ref_for_session_start(
+                "herdr:opencode".into(),
+                "opencode".into(),
+                crate::agent_resume::AgentSessionRef::id("opencode-first-session"),
+                None,
+                Some("select".into()),
+            )
+            .expect("first session should anchor");
+        assert!(selected.session_ref_changed);
+        assert!(terminal.reported_resume().is_none());
+        assert_eq!(
+            terminal
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| session.session_ref.value.as_str()),
+            Some("opencode-first-session")
+        );
+    }
+
+    #[test]
+    fn fresh_opencode_resume_clears_when_opencode_exits() {
+        // Detected-process path: fresh resume anchors, process exit clears
+        // it so the exited agent is not resurrected on restore.
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::OpenCode), AgentState::Idle);
+        assert!(terminal
+            .reported_resume()
+            .is_some_and(|resume| resume.is_fresh_opencode()));
+        terminal.set_detected_state_with_visible_blocker(
+            Some(Agent::OpenCode),
+            AgentState::Idle,
+            false,
+            false,
+            true,
+        );
+        assert!(terminal.reported_resume().is_none());
+
+        // Program-status path: status clear (opencode quit) clears it too.
+        let mut terminal = test_terminal();
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Idle,
+                agent: Some(Agent::OpenCode),
+            }),
+            Instant::now(),
+        );
+        assert!(terminal.reported_resume().is_some());
+        terminal.set_program_status_at(None, Instant::now());
+        assert!(terminal.reported_resume().is_none());
+    }
+
+    #[test]
+    fn fresh_opencode_resume_not_anchored_over_existing_session() {
+        let mut terminal = test_terminal();
+        terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+            source: "herdr:opencode".into(),
+            agent: "opencode".into(),
+            session_ref: crate::agent_resume::AgentSessionRef::id("opencode-existing").unwrap(),
+        });
+        terminal.set_program_status_at(
+            Some(ProgramStatus {
+                state: AgentState::Idle,
+                agent: Some(Agent::OpenCode),
+            }),
+            Instant::now(),
+        );
+        assert!(terminal.reported_resume().is_none());
     }
 
     #[test]

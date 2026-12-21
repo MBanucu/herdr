@@ -371,8 +371,12 @@ fn capture_tab(
                     value: session.session_ref.value.clone(),
                 })
         });
+        // A fresh-opencode resume is only a placeholder until a session
+        // reports; never persist it alongside a real session, whose
+        // resume plan must win on restore.
         let agent_resume = terminal
             .and_then(|terminal| terminal.reported_resume())
+            .filter(|resume| !(resume.is_fresh_opencode() && agent_session.is_some()))
             .map(|resume| PaneAgentResumeSnapshot {
                 source: resume.source.clone(),
                 agent: resume.agent.clone(),

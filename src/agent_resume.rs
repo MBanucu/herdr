@@ -35,7 +35,33 @@ pub struct ReportedAgentResume {
     pub argv: Vec<String>,
 }
 
+/// Resume command for an opencode pane that has no session yet.
+///
+/// Opencode only creates a session (and its integration only reports a
+/// session id) after the first prompt, so a fresh start screen has nothing
+/// session-shaped to persist and restore used to fall back to a plain
+/// shell. Recording a plain `opencode` launch as the pane's resume command
+/// makes restore relaunch a fresh opencode in the pane's cwd instead. This
+/// is deliberately opencode-specific: other agents create or report a
+/// session at startup, and a bare launch command does not mean "fresh
+/// session" for every agent.
+pub fn fresh_opencode_resume() -> ReportedAgentResume {
+    ReportedAgentResume {
+        source: "herdr:opencode".into(),
+        agent: "opencode".into(),
+        argv: vec!["opencode".into()],
+    }
+}
+
+pub fn is_fresh_opencode_resume(source: &str, agent: &str, argv: &[String]) -> bool {
+    source == "herdr:opencode" && agent == "opencode" && argv == ["opencode"]
+}
+
 impl ReportedAgentResume {
+    pub fn is_fresh_opencode(&self) -> bool {
+        is_fresh_opencode_resume(&self.source, &self.agent, &self.argv)
+    }
+
     /// The same command can name different sessions in different directories,
     /// for example `agent --continue`, so the directory is part of its identity.
     pub fn plan(&self, cwd: &Path) -> AgentResumePlan {
