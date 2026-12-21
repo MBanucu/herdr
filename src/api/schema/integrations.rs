@@ -47,10 +47,14 @@ pub enum IntegrationTarget {
     Mastracode,
     AntigravityCli,
     Grok,
+    /// Fork extension, appended last: the Freebuff lifecycle plugin managed
+    /// as a built-in integration target. Older clients that do not know this
+    /// variant cannot parse an integration list containing it.
+    Freebuff,
 }
 
 impl IntegrationTarget {
-    pub(crate) const ALL: [Self; 17] = [
+    pub(crate) const ALL: [Self; 18] = [
         Self::Pi,
         Self::Omp,
         Self::Claude,
@@ -68,6 +72,7 @@ impl IntegrationTarget {
         Self::Mastracode,
         Self::AntigravityCli,
         Self::Grok,
+        Self::Freebuff,
     ];
 }
 

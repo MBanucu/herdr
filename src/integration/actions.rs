@@ -301,6 +301,7 @@ fn install_target_inner(target: crate::api::schema::IntegrationTarget) -> io::Re
                 ),
             ]
         }
+        crate::api::schema::IntegrationTarget::Freebuff => super::freebuff::install_freebuff()?,
         crate::api::schema::IntegrationTarget::Grok => {
             let installed = install_grok()?;
             vec![
@@ -740,6 +741,7 @@ pub(crate) fn uninstall_target(
             }
             messages
         }
+        crate::api::schema::IntegrationTarget::Freebuff => super::freebuff::uninstall_freebuff()?,
         crate::api::schema::IntegrationTarget::Grok => {
             let result = uninstall_grok()?;
             let mut messages = Vec::new();

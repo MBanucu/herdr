@@ -5,6 +5,7 @@ mod config_edit;
 mod config_file;
 mod env;
 mod file_ops;
+mod freebuff;
 mod opencode_config;
 mod registry;
 mod targets;
@@ -19,6 +20,7 @@ pub(crate) use env::integration_env_lock;
 pub(crate) use env::{
     apply_pane_base_env, HERDR_PANE_ID_ENV_VAR, HERDR_TAB_ID_ENV_VAR, HERDR_WORKSPACE_ID_ENV_VAR,
 };
+pub(crate) use freebuff::FREEBBUFF_INTEGRATION_VERSION;
 pub(crate) use registry::{
     experimental_letta_integration_status, installed_integration_statuses,
     integration_recommendations, integration_target_label, print_outdated_update_notice,
