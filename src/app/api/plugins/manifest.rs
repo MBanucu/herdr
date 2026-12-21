@@ -108,6 +108,7 @@ impl TryFrom<String> for RawPlatform {
             "linux" => Ok(RawPlatform(PluginPlatform::Linux)),
             "macos" => Ok(RawPlatform(PluginPlatform::Macos)),
             "windows" => Ok(RawPlatform(PluginPlatform::Windows)),
+            "android" => Ok(RawPlatform(PluginPlatform::Android)),
             other => Err(format!(
                 "invalid_plugin_platform: unknown platform '{other}'"
             )),
@@ -515,7 +516,9 @@ fn normalize_platforms(
 
 /// Returns the platform the current binary was compiled for.
 fn current_platform() -> PluginPlatform {
-    if cfg!(target_os = "linux") {
+    if cfg!(target_os = "android") {
+        PluginPlatform::Android
+    } else if cfg!(target_os = "linux") {
         PluginPlatform::Linux
     } else if cfg!(target_os = "macos") {
         PluginPlatform::Macos
@@ -562,6 +565,7 @@ fn platform_name(p: PluginPlatform) -> &'static str {
         PluginPlatform::Linux => "linux",
         PluginPlatform::Macos => "macos",
         PluginPlatform::Windows => "windows",
+        PluginPlatform::Android => "android",
     }
 }
 

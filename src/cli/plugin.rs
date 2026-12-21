@@ -1285,7 +1285,9 @@ fn build_platform_supported(
 }
 
 fn current_plugin_platform() -> PluginPlatform {
-    if cfg!(target_os = "linux") {
+    if cfg!(target_os = "android") {
+        PluginPlatform::Android
+    } else if cfg!(target_os = "linux") {
         PluginPlatform::Linux
     } else if cfg!(target_os = "macos") {
         PluginPlatform::Macos
@@ -1299,6 +1301,7 @@ fn plugin_platform_name(platform: PluginPlatform) -> &'static str {
         PluginPlatform::Linux => "linux",
         PluginPlatform::Macos => "macos",
         PluginPlatform::Windows => "windows",
+        PluginPlatform::Android => "android",
     }
 }
 
