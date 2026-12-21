@@ -3,7 +3,7 @@ use super::*;
 #[path = "workspace_navigation.rs"]
 mod workspace_navigation;
 use crate::client::endpoint::{
-    ClientEndpointId, ClientEndpointStatus, ProfileId, SavedSshEndpoint,
+    ClientEndpointId, ClientEndpointStatus, ProfileId, SavedSocketEndpoint, SavedSshEndpoint,
 };
 use crossterm::event::{KeyModifiers, MouseButton, MouseEventKind};
 
@@ -62,7 +62,7 @@ fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
-    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_catalog(&[profile], &[]);
     state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
@@ -71,6 +71,45 @@ fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
     remote.workspaces[0].label = "remote-workspace".into();
     state.set_endpoint_snapshot(&endpoint_id, Box::new(remote));
     (state, endpoint_id)
+}
+
+#[test]
+fn socket_endpoint_appears_next_to_local_and_ssh_machines() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    let ssh = remote_profile();
+    let socket = SavedSocketEndpoint {
+        id: ProfileId::parse("fedcba9876543210fedcba9876543210").unwrap(),
+        label: "muse".into(),
+        path: "/tmp/herdr-muse/herdr.sock".into(),
+        enabled: true,
+    };
+    let socket_id = ClientEndpointId::Socket(socket.id.clone());
+    state.set_endpoint_catalog(&[ssh], &[socket]);
+    let labels = state
+        .endpoints
+        .iter()
+        .map(|endpoint| endpoint.label.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["Local", "Build", "muse"]);
+    assert!(!socket_id.is_local());
+    assert_eq!(state.endpoint_label(&socket_id), "muse");
+    state.set_endpoint_status(&socket_id, ClientEndpointStatus::Online);
+    // Reloading the catalog preserves the socket endpoint's live status.
+    let socket = SavedSocketEndpoint {
+        id: ProfileId::parse("fedcba9876543210fedcba9876543210").unwrap(),
+        label: "muse".into(),
+        path: "/tmp/herdr-muse/herdr.sock".into(),
+        enabled: true,
+    };
+    state.set_endpoint_catalog(&[remote_profile()], &[socket]);
+    assert_eq!(
+        state
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == socket_id)
+            .map(|endpoint| endpoint.status),
+        Some(ClientEndpointStatus::Online)
+    );
 }
 
 #[test]
@@ -261,7 +300,7 @@ fn system_notification_clicks_keep_endpoint_and_boot_identity() {
             "closed pane must not navigate"
         );
         if endpoint_id == remote {
-            state.set_endpoint_catalog(&[]);
+            state.set_endpoint_catalog(&[], &[]);
             assert!(
                 state
                     .activate_system_notification(target)
@@ -537,7 +576,7 @@ fn sidebar_toggle_remains_clickable_with_overflowing_agents() {
         for scroll_to_bottom in [false, true] {
             let (mut state, _) = state_with_scrollable_agents();
             if !saved_machine {
-                state.set_endpoint_catalog(&[]);
+                state.set_endpoint_catalog(&[], &[]);
             }
             state.agent_scroll = if scroll_to_bottom { usize::MAX } else { 0 };
             let frame = state.compose(100, 28).expect("overflowing agent panel");
@@ -867,19 +906,19 @@ fn live_catalog_rename_preserves_snapshot_and_disable_reenable_clears_it() {
     let (mut state, remote) = state_with_remote();
     let mut profile = remote_profile();
     profile.label = "Renamed".into();
-    state.set_endpoint_catalog(&[profile.clone()]);
+    state.set_endpoint_catalog(&[profile.clone()], &[]);
     assert_eq!(state.endpoint_label(&remote), "Renamed");
     assert!(state.endpoint_is_online(&remote));
     assert_eq!(state.endpoint_boot_id(&remote), Some("remote-boot"));
     profile.enabled = false;
-    state.set_endpoint_catalog(&[profile.clone()]);
+    state.set_endpoint_catalog(&[profile.clone()], &[]);
     assert_eq!(
         state.endpoint_status(&remote),
         Some(ClientEndpointStatus::Disabled)
     );
     assert!(!state.endpoint_has_snapshot(&remote));
     profile.enabled = true;
-    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_catalog(&[profile], &[]);
     assert_eq!(
         state.endpoint_status(&remote),
         Some(ClientEndpointStatus::Connecting)
@@ -896,7 +935,7 @@ fn live_catalog_active_removal_does_not_retain_remote_projection_or_input() {
     state.overlay = Some(ClientShellOverlay::Onboarding);
     state.select_unavailable_local();
     state.retire_endpoint(&remote);
-    state.set_endpoint_catalog(&[]);
+    state.set_endpoint_catalog(&[], &[]);
     assert!(state.endpoint_is_active(&ClientEndpointId::Local));
     assert!(state.snapshot.is_none());
     assert!(state.pane_surface.is_none());
@@ -920,7 +959,7 @@ fn machine_navigation_does_not_require_a_local_snapshot_or_surface() {
         let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
         let profile = remote_profile();
         let remote = ClientEndpointId::Ssh(profile.id.clone());
-        state.set_endpoint_catalog(&[profile]);
+        state.set_endpoint_catalog(&[profile], &[]);
         state.set_endpoint_status(&ClientEndpointId::Local, ClientEndpointStatus::Reconnecting);
         state.set_endpoint_status(&remote, ClientEndpointStatus::Online);
         state.set_endpoint_snapshot(&remote, Box::new(snapshot()));
@@ -1453,7 +1492,7 @@ fn aggregate_agents_use_configured_rows_machine_token_and_status_colors() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
-    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_catalog(&[profile], &[]);
     state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
 
     let mut local = snapshot();
@@ -1513,7 +1552,7 @@ fn current_workspace_agent_view_excludes_same_workspace_id_on_other_machine() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
-    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_catalog(&[profile], &[]);
     state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
 
     let mut local = snapshot();
@@ -1579,7 +1618,7 @@ fn current_workspace_or_blocked_keeps_foreign_attention_only() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
-    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_catalog(&[profile], &[]);
     state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
 
     let mut local = snapshot();
@@ -1649,7 +1688,7 @@ fn selected_default_view_ignores_inactive_endpoint_projection() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
-    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_catalog(&[profile], &[]);
     state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
 
     let mut local = snapshot();
@@ -1746,7 +1785,7 @@ fn legacy_custom_views_keep_v1_per_endpoint_projection() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
-    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_catalog(&[profile], &[]);
     state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
 
     let mut local = snapshot();
@@ -1792,7 +1831,7 @@ fn selected_custom_sort_orders_rendering_and_indexed_navigation() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
-    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_catalog(&[profile], &[]);
     state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
 
     let mut local = snapshot();
@@ -1923,7 +1962,7 @@ fn aggregate_priority_uses_client_observed_recency_across_machines() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
-    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_catalog(&[profile], &[]);
     state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
 
     let mut local = snapshot();
@@ -2120,7 +2159,7 @@ fn machine_arrow_toggles_inactive_machine_without_switching() {
             let mut other_profile = remote_profile();
             other_profile.id = ProfileId::parse("1123456789abcdef0123456789abcdef").unwrap();
             let other_id = ClientEndpointId::Ssh(other_profile.id.clone());
-            state.set_endpoint_catalog(&[remote_profile(), other_profile]);
+            state.set_endpoint_catalog(&[remote_profile(), other_profile], &[]);
             state.set_endpoint_status(&other_id, ClientEndpointStatus::Online);
             state.set_endpoint_snapshot(&other_id, Box::new(snapshot()));
             state.set_endpoint_status(&remote_id, status);

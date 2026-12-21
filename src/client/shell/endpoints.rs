@@ -44,8 +44,12 @@ pub(crate) enum ClientEndpointFocusTarget {
 }
 
 impl ClientShellState {
-    pub(crate) fn set_endpoint_catalog(&mut self, profiles: &[SavedSshEndpoint]) {
-        let mut next = Vec::with_capacity(profiles.len().saturating_add(1));
+    pub(crate) fn set_endpoint_catalog(
+        &mut self,
+        profiles: &[SavedSshEndpoint],
+        socket_profiles: &[SavedSocketEndpoint],
+    ) {
+        let mut next = Vec::with_capacity(profiles.len().saturating_add(socket_profiles.len() + 1));
         let local = self
             .endpoints
             .iter()
@@ -53,20 +57,33 @@ impl ClientShellState {
             .cloned()
             .unwrap_or_else(local_endpoint);
         next.push(local);
-        for profile in profiles {
-            let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
+        let saved = profiles
+            .iter()
+            .map(|profile| {
+                (
+                    ClientEndpointId::Ssh(profile.id.clone()),
+                    profile.label.clone(),
+                    profile.enabled,
+                )
+            })
+            .chain(socket_profiles.iter().map(|profile| {
+                (
+                    ClientEndpointId::Socket(profile.id.clone()),
+                    profile.label.clone(),
+                    profile.enabled,
+                )
+            }));
+        for (endpoint_id, label, enabled) in saved {
             let previous = self
                 .endpoints
                 .iter()
                 .find(|endpoint| endpoint.endpoint_id == endpoint_id)
-                .filter(|endpoint| {
-                    profile.enabled && endpoint.status != ClientEndpointStatus::Disabled
-                });
+                .filter(|endpoint| enabled && endpoint.status != ClientEndpointStatus::Disabled);
             next.push(ClientShellEndpoint {
                 endpoint_id,
-                label: profile.label.clone(),
+                label,
                 status: previous.map_or(
-                    if profile.enabled {
+                    if enabled {
                         ClientEndpointStatus::Connecting
                     } else {
                         ClientEndpointStatus::Disabled

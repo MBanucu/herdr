@@ -64,13 +64,16 @@ impl ClientShellState {
             .remote_collapsed_groups
             .iter()
             .filter_map(|(endpoint_id, groups)| {
-                let ClientEndpointId::Ssh(profile_id) = endpoint_id else {
-                    return None;
+                let profile_id = endpoint_id.profile_id()?;
+                let kind = match endpoint_id {
+                    ClientEndpointId::Socket(_) => Some("socket".to_owned()),
+                    _ => None,
                 };
                 let mut collapsed_groups = groups.iter().cloned().collect::<Vec<_>>();
                 collapsed_groups.sort();
                 (!collapsed_groups.is_empty()).then(|| preferences::ClientRemoteCollapsedGroups {
                     profile_id: profile_id.to_string(),
+                    kind,
                     collapsed_groups,
                 })
             })
