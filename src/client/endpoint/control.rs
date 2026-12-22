@@ -177,7 +177,7 @@ mod tests {
     #[test]
     fn only_local_protocol_failures_end_the_client() {
         let remote =
-            ClientEndpointId::Ssh(ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap());
+            ClientEndpointId::Socket(ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap());
         assert!(protocol_failure_is_fatal(&ClientEndpointId::Local));
         assert!(!protocol_failure_is_fatal(&remote));
     }

@@ -7,18 +7,18 @@ mod activation;
 mod catalog;
 mod control;
 mod health;
+mod machine_hooks;
 mod message_policy;
 mod registry;
-mod ssh_metadata;
 mod supervisor;
 mod writer;
 
 pub(crate) use activation::*;
 pub(crate) use catalog::*;
 pub(crate) use control::*;
+pub(crate) use machine_hooks::*;
 pub(crate) use message_policy::*;
 pub(crate) use registry::*;
-pub(crate) use ssh_metadata::{SshMachineMetadata, SshMetadataCache};
 pub(crate) use supervisor::*;
 pub(crate) use writer::NativeEndpointTransport;
 
@@ -73,7 +73,6 @@ impl fmt::Display for ProfileId {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum ClientEndpointId {
     Local,
-    Ssh(ProfileId),
     Socket(ProfileId),
 }
 
@@ -85,14 +84,13 @@ impl ClientEndpointId {
     pub(crate) fn profile_id(&self) -> Option<&ProfileId> {
         match self {
             Self::Local => None,
-            Self::Ssh(profile_id) | Self::Socket(profile_id) => Some(profile_id),
+            Self::Socket(profile_id) => Some(profile_id),
         }
     }
 
     pub(crate) fn storage_key(&self) -> String {
         match self {
             Self::Local => "local".into(),
-            Self::Ssh(profile_id) => format!("ssh:{profile_id}"),
             Self::Socket(profile_id) => format!("socket:{profile_id}"),
         }
     }
@@ -121,12 +119,8 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_storage_keys_do_not_contain_ssh_targets() {
+    fn endpoint_storage_keys_are_opaque_profile_ids() {
         let profile = ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap();
-        assert_eq!(
-            ClientEndpointId::Ssh(profile.clone()).storage_key(),
-            "ssh:0123456789abcdef0123456789abcdef"
-        );
         let socket = ClientEndpointId::Socket(profile);
         assert!(!socket.is_local());
         assert_eq!(

@@ -1457,18 +1457,6 @@
       ]
     },
     {
-      "id": "remote",
-      "title": "Remote",
-      "keys": [
-        {
-          "key": "remote.manage_ssh_config",
-          "type": "boolean",
-          "default": "true",
-          "description": "Add keepalive fallbacks and private connection reuse for `herdr --remote`. Set false to run plain ssh unchanged."
-        }
-      ]
-    },
-    {
       "id": "advanced",
       "title": "Advanced",
       "keys": [

@@ -392,7 +392,7 @@ mod tests {
         let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
         let mut local = notification();
         local.event.title = "local".into();
-        let remote_id = ClientEndpointId::Ssh(
+        let remote_id = ClientEndpointId::Socket(
             crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
         );
         let mut remote = notification();

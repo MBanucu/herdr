@@ -745,6 +745,7 @@ fn install_downloaded_update(mut update: DownloadedUpdate) -> Result<(), String>
     Ok(())
 }
 
+#[cfg(windows)]
 pub(crate) const WINDOWS_INSTALLER: &str = include_str!("../distribution/install.ps1");
 
 #[cfg(windows)]
@@ -2020,16 +2021,11 @@ fn preview_channel_rejection_for_exe_path(path: &Path) -> Option<&'static str> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, test))]
 pub(crate) fn is_package_manager_managed_exe_path(path: &Path) -> bool {
     is_homebrew_managed_exe_path_following_links(path)
         || is_mise_managed_exe_path_following_links(path)
         || is_nix_store_exe_path_following_links(path)
-}
-
-#[cfg(not(unix))]
-pub(crate) fn is_package_manager_managed_exe_path(_path: &Path) -> bool {
-    false
 }
 
 fn is_homebrew_managed_exe_path_following_links(path: &Path) -> bool {
@@ -2318,19 +2314,19 @@ fn print_saved_machine_update_notice() {
             return;
         }
     };
-    for line in saved_machine_update_notice_lines(&profiles.ssh) {
+    for line in saved_machine_update_notice_lines(&profiles.socket) {
         eprintln!("{line}");
     }
 }
 
 fn saved_machine_update_notice_lines(
-    profiles: &[crate::client::endpoint::SavedSshEndpoint],
+    profiles: &[crate::client::endpoint::SavedSocketEndpoint],
 ) -> Vec<String> {
-    let mut targets: Vec<&str> = Vec::new();
+    let mut sockets: Vec<&std::path::Path> = Vec::new();
     let mut labels: Vec<&str> = Vec::new();
     for profile in profiles.iter().filter(|profile| profile.enabled) {
-        if !targets.contains(&profile.target.as_str()) {
-            targets.push(&profile.target);
+        if !sockets.contains(&profile.path.as_path()) {
+            sockets.push(&profile.path);
             labels.push(&profile.label);
         }
     }
@@ -2339,11 +2335,11 @@ fn saved_machine_update_notice_lines(
     }
     let mut lines = vec![
         String::new(),
-        "your SSH machines run their own herdr and may be older:".to_string(),
+        "the servers behind your socket machines run their own herdr and may be older:".to_string(),
     ];
     lines.extend(labels.into_iter().map(|label| format!("  {label}")));
     lines.push(
-        "run `herdr update` on each one. it will tell you what to restart there.".to_string(),
+        "update herdr on each machine (or its owning transport plugin); it will tell you what to restart there.".to_string(),
     );
     lines
 }
@@ -2810,32 +2806,32 @@ mod tests {
 
     fn saved_machine(
         label: &str,
-        target: &str,
+        socket: &str,
         enabled: bool,
-    ) -> crate::client::endpoint::SavedSshEndpoint {
+    ) -> crate::client::endpoint::SavedSocketEndpoint {
         let mut profile =
-            crate::client::endpoint::SavedSshEndpoint::new(label, target, "default").unwrap();
+            crate::client::endpoint::SavedSocketEndpoint::new(label, socket, None).unwrap();
         profile.enabled = enabled;
         profile
     }
 
     #[test]
-    fn saved_machine_notice_lists_enabled_machines_once_per_target() {
+    fn saved_machine_notice_lists_enabled_machines_once_per_socket() {
         let profiles = [
-            saved_machine("rohan", "rohan", true),
-            saved_machine("rohan/agents", "rohan", true),
-            saved_machine("off", "offbox", false),
-            saved_machine("workbox", "dev@workbox", true),
+            saved_machine("rohan", "/tmp/herdr-rohan/herdr.sock", true),
+            saved_machine("rohan/agents", "/tmp/herdr-rohan/herdr.sock", true),
+            saved_machine("off", "/tmp/herdr-off/herdr.sock", false),
+            saved_machine("workbox", "/tmp/herdr-workbox/herdr.sock", true),
         ];
 
         assert_eq!(
             saved_machine_update_notice_lines(&profiles),
             [
                 "",
-                "your SSH machines run their own herdr and may be older:",
+                "the servers behind your socket machines run their own herdr and may be older:",
                 "  rohan",
                 "  workbox",
-                "run `herdr update` on each one. it will tell you what to restart there.",
+                "update herdr on each machine (or its owning transport plugin); it will tell you what to restart there.",
             ]
         );
     }
@@ -2843,9 +2839,12 @@ mod tests {
     #[test]
     fn saved_machine_notice_is_empty_without_enabled_machines() {
         assert!(saved_machine_update_notice_lines(&[]).is_empty());
-        assert!(
-            saved_machine_update_notice_lines(&[saved_machine("off", "offbox", false)]).is_empty()
-        );
+        assert!(saved_machine_update_notice_lines(&[saved_machine(
+            "off",
+            "/tmp/herdr-off/herdr.sock",
+            false
+        )])
+        .is_empty());
     }
 
     #[test]
@@ -3351,7 +3350,6 @@ mod tests {
                 ),
                 surface_interest: true,
                 health_check: true,
-                ssh_agent_registration: false,
             }),
         };
         let missing_baseline = crate::api::RuntimeStatus {
@@ -3426,7 +3424,6 @@ mod tests {
                     ),
                     surface_interest: true,
                     health_check: true,
-                    ssh_agent_registration: false,
                 }),
             },
         };
@@ -3685,7 +3682,6 @@ mod tests {
                     ),
                     surface_interest: true,
                     health_check: true,
-                    ssh_agent_registration: false,
                 }),
             },
         };

@@ -422,9 +422,9 @@ mod tests {
             1,
             negotiation(),
         );
-        let ssh_id = ClientEndpointId::Ssh(profile());
+        let machine_id = ClientEndpointId::Socket(profile());
         registry.insert(
-            ssh_id.clone(),
+            machine_id.clone(),
             FakeTransport {
                 sent: Arc::new(Mutex::new(Vec::new())),
                 error: Some(io::ErrorKind::BrokenPipe),
@@ -433,15 +433,15 @@ mod tests {
             negotiation(),
             true,
         );
-        assert!(registry.set_active(&ssh_id));
+        assert!(registry.set_active(&machine_id));
 
         assert_eq!(
             registry.send(&ClientMessage::ClientShellFocus { focused: true }),
             EndpointSendOutcome::NotSent
         );
-        assert!(registry.connection(&ssh_id).is_none());
+        assert!(registry.connection(&machine_id).is_none());
         assert!(registry.connection(&ClientEndpointId::Local).is_some());
-        assert_eq!(registry.take_failures()[0].endpoint_id, ssh_id);
+        assert_eq!(registry.take_failures()[0].endpoint_id, machine_id);
 
         assert!(registry.set_active(&ClientEndpointId::Local));
         assert_eq!(
@@ -461,9 +461,9 @@ mod tests {
             1,
             negotiation(),
         );
-        let ssh_id = ClientEndpointId::Ssh(profile());
+        let machine_id = ClientEndpointId::Socket(profile());
         registry.insert(
-            ssh_id.clone(),
+            machine_id.clone(),
             FakeTransport {
                 sent: Arc::new(Mutex::new(Vec::new())),
                 error: None,
@@ -472,11 +472,11 @@ mod tests {
             negotiation(),
             true,
         );
-        assert!(registry.set_active(&ssh_id));
+        assert!(registry.set_active(&machine_id));
         assert!(registry.active_surface_available());
-        registry.disconnect(&ssh_id);
+        registry.disconnect(&machine_id);
         registry.insert(
-            ssh_id,
+            machine_id,
             FakeTransport {
                 sent: Arc::new(Mutex::new(Vec::new())),
                 error: None,
@@ -518,10 +518,10 @@ mod tests {
             1,
             negotiation(),
         );
-        let ssh_id = ClientEndpointId::Ssh(profile());
+        let machine_id = ClientEndpointId::Socket(profile());
         let sent = Arc::new(Mutex::new(Vec::new()));
         registry.insert(
-            ssh_id.clone(),
+            machine_id.clone(),
             FakeTransport {
                 sent: sent.clone(),
                 error: None,
@@ -531,7 +531,7 @@ mod tests {
             false,
         );
         let now = Instant::now();
-        registry.mark_ready(&ssh_id, 2);
+        registry.mark_ready(&machine_id, 2);
         registry.tick_health(now + super::super::health::HEARTBEAT_INTERVAL);
         assert!(matches!(
             sent.lock().unwrap().as_slice(),
@@ -543,14 +543,14 @@ mod tests {
             now + super::super::health::HEARTBEAT_INTERVAL
                 + super::super::health::HEARTBEAT_TIMEOUT,
         );
-        assert!(registry.connection(&ssh_id).is_none());
+        assert!(registry.connection(&machine_id).is_none());
         assert_eq!(registry.take_failures()[0].kind, io::ErrorKind::TimedOut);
     }
 
     #[test]
     fn paused_client_probes_before_expiring_a_live_connection() {
         let mut registry = EndpointRegistry::empty();
-        let id = ClientEndpointId::Ssh(profile());
+        let id = ClientEndpointId::Socket(profile());
         let sent = Arc::new(Mutex::new(Vec::new()));
         registry.insert(
             id.clone(),
@@ -588,9 +588,9 @@ mod tests {
             1,
             negotiation(),
         );
-        let ssh_id = ClientEndpointId::Ssh(profile());
+        let machine_id = ClientEndpointId::Socket(profile());
         registry.insert(
-            ssh_id.clone(),
+            machine_id.clone(),
             FakeTransport {
                 sent: Arc::new(Mutex::new(Vec::new())),
                 error: None,
@@ -600,11 +600,11 @@ mod tests {
             false,
         );
         let now = Instant::now();
-        registry.mark_ready(&ssh_id, 2);
-        registry.received(&ssh_id, 2, now + std::time::Duration::from_secs(80));
+        registry.mark_ready(&machine_id, 2);
+        registry.received(&machine_id, 2, now + std::time::Duration::from_secs(80));
         registry.tick_health(now + std::time::Duration::from_secs(80));
-        assert!(registry.connection(&ssh_id).is_some());
-        assert!(!registry.connection(&ssh_id).unwrap().surface_active);
+        assert!(registry.connection(&machine_id).is_some());
+        assert!(!registry.connection(&machine_id).unwrap().surface_active);
     }
 
     #[test]
@@ -640,7 +640,7 @@ mod tests {
             negotiation(),
         );
         registry.insert(
-            ClientEndpointId::Ssh(profile()),
+            ClientEndpointId::Socket(profile()),
             FakeTransport {
                 sent: remote_sent.clone(),
                 error: None,

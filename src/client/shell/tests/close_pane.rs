@@ -208,7 +208,7 @@ fn last_pane_confirmation_rejects_missing_moved_or_reconnected_targets() {
             "pane_workspace" => projected.panes[0].workspace_id = "different_workspace".into(),
             "endpoint" => {
                 state.active_endpoint_id =
-                    ClientEndpointId::Ssh(crate::client::endpoint::ProfileId::generate())
+                    ClientEndpointId::Socket(crate::client::endpoint::ProfileId::generate())
             }
             _ => unreachable!(),
         }

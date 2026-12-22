@@ -904,9 +904,7 @@ fn attach_thin_client_with_config(
 }
 
 #[test]
-fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
-    use std::os::unix::fs::PermissionsExt;
-
+fn federated_launch_opens_local_directly_while_saved_socket_is_unavailable() {
     let _lock = test_lock();
     for select_remote in [false, true] {
         let base = unique_test_dir();
@@ -927,17 +925,8 @@ fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
         let profile = "0123456789abcdef0123456789abcdef";
         fs::write(catalog_dir.join("endpoints.json"), serde_json::json!({
             "version": 1, "selected_profile": select_remote.then_some(profile),
-            "ssh": [{"id": profile, "label": "Unavailable remote", "target": "test-only", "session": "default", "enabled": true}],
+            "socket": [{"id": profile, "label": "Unavailable remote", "path": base.join("nowhere/herdr.sock"), "enabled": true}],
         }).to_string()).unwrap();
-        let bin = base.join("bin");
-        fs::create_dir_all(&bin).unwrap();
-        fs::write(bin.join("ssh"), "#!/bin/sh\nexit 255\n").unwrap();
-        fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o700)).unwrap();
-        let path = format!(
-            "{}:{}",
-            bin.display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
 
         // Exercise both auto-start and a subsequent attach to the healthy Local server.
         for args in [&[][..], &["client"][..]] {
@@ -946,7 +935,7 @@ fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
                 &runtime_dir,
                 &api_socket,
                 args,
-                &[("PATH", &path)],
+                &[],
             );
             let output =
                 spawn_pty_drain(client._master.as_ref().unwrap().try_clone_reader().unwrap());
@@ -969,7 +958,7 @@ fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
                     .write_all(b"printf 'LOCAL_%s\\n' DIRECT_READY\r")
                     .unwrap();
                 false
-            }), "Local must accept input without waiting for SSH (remote selected: {select_remote}): {}", read_output(&output));
+            }), "Local must accept input without waiting for the socket machine (remote selected: {select_remote}): {}", read_output(&output));
             let text = read_output(&output);
             assert!(!text.contains("Local: connecting"), "{text}");
             assert!(!text.contains("Local: reconnecting"), "{text}");
@@ -984,7 +973,7 @@ fn federated_launch_opens_local_directly_while_saved_ssh_is_unavailable() {
     }
 }
 
-/// CI runners are heavily loaded, and a saved remote can need several connection
+/// CI runners are heavily loaded, and a saved socket machine can need several connection
 /// attempts plus activation retries (each activation phase has its own deadline)
 /// before it is usable. These budgets only slow the failure path: every
 /// `wait_until` below returns as soon as its condition holds.
@@ -993,8 +982,6 @@ const REMOTE_INPUT_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[test]
 fn federated_client_starts_without_local_and_survives_its_restart() {
-    use std::os::unix::fs::PermissionsExt;
-
     let _lock = test_lock();
     let base = unique_test_dir();
     let config_home = base.join("config");
@@ -1034,35 +1021,15 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
     let profile = "0123456789abcdef0123456789abcdef";
     fs::write(catalog_dir.join("endpoints.json"), serde_json::json!({
         "version": 1, "selected_profile": profile,
-        "ssh": [{"id": profile, "label": "Test remote", "target": "test-only", "session": "default", "enabled": true}],
+        "socket": [{"id": profile, "label": "Test remote", "path": remote_api, "enabled": true}],
     }).to_string()).unwrap();
 
-    // The SSH executable is private to this client. Discovery and the stdio bridge run the real
-    // binary against a second disposable local server, never the developer's saved hosts.
-    let bin = base.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    fs::create_dir_all(base.join("home")).unwrap();
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_herdr"), bin.join("herdr")).unwrap();
-    let quote =
-        |path: &std::path::Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
-    let ssh_commands = base.join("ssh-commands");
-    let bridge_pid = base.join("bridge-pid");
-    fs::write(bin.join("ssh"), format!(
-        "#!/bin/sh\nexport HOME={} XDG_CONFIG_HOME={} XDG_RUNTIME_DIR={} HERDR_SOCKET_PATH={}\nunset HERDR_CLIENT_SOCKET_PATH HERDR_SESSION\ncontrol=; previous=; configuration=\nfor arg do\n  if [ \"$previous\" = -S ]; then control=$arg; fi\n  if [ \"$arg\" = -G ]; then configuration=yes; fi\n  previous=$arg; last=$arg\ndone\nif [ -n \"$configuration\" ]; then printf 'controlpath %s\\n' \"$control\"; exit 0; fi\nprintf '%s\\n' \"$last\" >> {}\ncase \"$last\" in *remote-client-bridge*) printf '%s\\n' \"$$\" > {};; esac\nexec /bin/sh -c \"$last\"\n",
-        quote(&base.join("home")), quote(&remote_config), quote(&remote_runtime), quote(&remote_api), quote(&ssh_commands), quote(&bridge_pid),
-    )).unwrap();
-    fs::set_permissions(bin.join("ssh"), fs::Permissions::from_mode(0o700)).unwrap();
-    let path = format!(
-        "{}:{}",
-        bin.display(),
-        std::env::var("PATH").unwrap_or_default()
-    );
     let mut client = spawn_client_process_with_args_and_env(
         &config_home,
         &runtime_dir,
         &api_socket,
         &["client"],
-        &[("PATH", &path)],
+        &[],
     );
     let output = spawn_pty_drain(client._master.as_ref().unwrap().try_clone_reader().unwrap());
     let screen_text = || {
@@ -1080,45 +1047,8 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         "remote must be usable before Local exists: {}",
         read_output(&output)
     );
-    assert!(
-        fs::read_to_string(&ssh_commands)
-            .unwrap()
-            .contains("remote-client-bridge --idle-timeout-v1"),
-        "saved machine discovery must opt into the advertised bridge idle timeout"
-    );
-
     let mut input = client._master.as_ref().unwrap().take_writer().unwrap();
     send_pane_shell_command(&remote_api, remote_pane, "reconnect_survivor=ALIVE");
-    for cycle in 1..=3 {
-        let pid: libc::pid_t = fs::read_to_string(&bridge_pid)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
-        let marker = format!("REMOTE_RECONNECTED_{cycle}");
-        send_pane_shell_command(&remote_api, remote_pane, &format!("printf '{marker}\\n'"));
-        assert!(
-            wait_until(Duration::from_secs(15), Duration::from_millis(20), || {
-                screen_text().contains(&marker)
-            }),
-            "remote reconnect {cycle} must restore the visible screen without switching machines"
-        );
-        assert!(
-            wait_until(REMOTE_INPUT_TIMEOUT, Duration::from_millis(100), || {
-                if screen_text().contains(&format!("REMOTE_ALIVE_INPUT_{cycle}")) {
-                    return true;
-                }
-                write!(
-                    input,
-                    "printf 'REMOTE_%s_INPUT_{cycle}\\n' \"$reconnect_survivor\"\r"
-                )
-                .unwrap();
-                false
-            }),
-            "remote reconnect {cycle} must restore visible input and preserve the shell"
-        );
-    }
 
     let mut local = spawn_server(&config_home, &runtime_dir, &api_socket, &client_socket);
     wait_for_socket(&api_socket, Duration::from_secs(10));
@@ -1189,19 +1119,15 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
         "printf 'LOCAL_WHILE_REMOTE_STALLED\\n'",
     );
     {
-        struct ResumeBridge(libc::pid_t);
-        impl Drop for ResumeBridge {
+        struct ResumeServer(libc::pid_t);
+        impl Drop for ResumeServer {
             fn drop(&mut self) {
                 unsafe { libc::kill(self.0, libc::SIGCONT) };
             }
         }
-        let bridge: libc::pid_t = fs::read_to_string(&bridge_pid)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_eq!(unsafe { libc::kill(bridge, libc::SIGSTOP) }, 0);
-        let _resume_bridge = ResumeBridge(bridge);
+        let remote_pid = remote_server.child.process_id().unwrap() as libc::pid_t;
+        assert_eq!(unsafe { libc::kill(remote_pid, libc::SIGSTOP) }, 0);
+        let _resume_server = ResumeServer(remote_pid);
         input
             .write_all(&sidebar_row_click(&screen_text(), "local-returned"))
             .unwrap();
@@ -1209,7 +1135,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
             wait_until(Duration::from_secs(3), Duration::from_millis(20), || {
                 screen_text().contains("LOCAL_WHILE_REMOTE_STALLED")
             }),
-            "one Local selection must not wait for the remote bridge: {}",
+            "one Local selection must not wait for the stalled socket machine: {}",
             screen_text()
         );
         assert!(
@@ -1222,7 +1148,7 @@ fn federated_client_starts_without_local_and_survives_its_restart() {
                     .unwrap();
                 false
             }),
-            "Local input must become usable while the remote bridge remains stopped"
+            "Local input must become usable while the socket machine remains stopped"
         );
     }
     input
@@ -1633,16 +1559,15 @@ fn assert_client_restores_terminal(trigger: impl FnOnce(&mut SpawnedHerdr, &mut 
     cleanup_spawned_herdr(thin_client, base);
 }
 
-/// The `--remote` ssh-death path: killing the bridge closes the socket, the
-/// client sees EOF and unwinds normally, so the terminal is restored. This is
-/// the path that does NOT deliver a signal to the client. Guards against a
-/// regression that would leave mouse reporting on after an ssh disconnect.
+/// The server-death path: killing the server closes the socket, the client
+/// sees EOF and unwinds normally, so the terminal is restored. This is the
+/// path that does NOT deliver a signal to the client. Guards against a
+/// regression that would leave mouse reporting on after a disconnect.
 #[test]
 fn client_restores_terminal_on_server_eof() {
     assert_client_restores_terminal(|server, _client| {
         // Kill the server unexpectedly; the client socket closes and the
-        // client reader hits EOF, mirroring the ssh bridge dying under
-        // `herdr --remote`.
+        // client reader hits EOF, mirroring a socket machine dying.
         if let Some(pid) = server.child.process_id() {
             unsafe {
                 libc::kill(pid as libc::pid_t, libc::SIGKILL);
@@ -1717,7 +1642,7 @@ fn client_exits_cleanly_when_terminal_and_transport_hang_up() {
     read_until_client_attaches(&thin_client);
 
     // Freeze the client so the dead terminal and transport EOF are both
-    // observable when it resumes, making the `--remote` shutdown race deterministic.
+    // observable when it resumes, making the shutdown race deterministic.
     let client_pid = thin_client.child.process_id().expect("thin client pid") as libc::pid_t;
     assert_eq!(
         unsafe { libc::kill(client_pid, libc::SIGSTOP) },

@@ -13,10 +13,10 @@ pub(super) struct MachineDiagnostics {
 }
 
 impl MachineDiagnostics {
-    pub(super) fn required_for(&self, endpoint: &ClientShellEndpoint) -> bool {
-        self.errors
-            .get(&endpoint.endpoint_id)
-            .is_some_and(|message| crate::remote::ssh_error_requires_authentication(message))
+    pub(super) fn required_for(&self, _endpoint: &ClientShellEndpoint) -> bool {
+        // No core transport needs interactive authentication any more; the
+        // owning plugin reports credential problems through its health hook.
+        false
     }
 
     pub(super) fn badge_style(
@@ -178,11 +178,7 @@ impl ClientShellState {
             return;
         };
         let code = machine_diagnostic_code(profile_id);
-        let command = if crate::remote::ssh_error_requires_authentication(error) {
-            format!("herdr machine reconnect {profile_id}")
-        } else {
-            format!("herdr machine status {profile_id}")
-        };
+        let command = format!("herdr machine status {profile_id}");
         // A requested retry can report its diagnostic, but must not replace another notice.
         if self
             .visible_endpoint_notice

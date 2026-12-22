@@ -8,7 +8,6 @@ const ENDPOINT_ERROR_TIMEOUT_SECS: u64 = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClientShellKeybindingSource {
     Local,
-    RemoteLocal,
     Endpoint,
 }
 
@@ -1028,11 +1027,7 @@ impl ClientShellState {
             let Ok(profile_id) = crate::client::endpoint::ProfileId::parse(saved.profile_id) else {
                 continue;
             };
-            let endpoint_id = if saved.kind.as_deref() == Some("socket") {
-                ClientEndpointId::Socket(profile_id)
-            } else {
-                ClientEndpointId::Ssh(profile_id)
-            };
+            let endpoint_id = ClientEndpointId::Socket(profile_id);
             remote_collapsed_groups
                 .entry(endpoint_id)
                 .or_default()
@@ -1362,14 +1357,12 @@ impl ClientShellState {
                         .as_ref()
                         .is_none_or(|current| current.commands != snapshot.commands)
             }
-            ClientShellKeybindingSource::RemoteLocal => false,
         };
         let active_keymap_changed = match self.config.keybinding_source {
             ClientShellKeybindingSource::Local => command_bindings_changed,
             ClientShellKeybindingSource::Endpoint => {
                 endpoint_profile_changed || command_bindings_changed
             }
-            ClientShellKeybindingSource::RemoteLocal => false,
         };
         self.config_diagnostic = super::config::merged_config_diagnostic(
             self.local_config_diagnostic.as_deref(),

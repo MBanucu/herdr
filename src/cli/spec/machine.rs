@@ -4,7 +4,7 @@ use super::{json_flag, option};
 
 pub(super) fn command() -> Command {
     Command::new("machine")
-        .about("Manage saved SSH and socket machines")
+        .about("Manage saved socket machines")
         .subcommand(
             Command::new("list")
                 .about("List saved machines")
@@ -12,33 +12,29 @@ pub(super) fn command() -> Command {
         )
         .subcommand(
             Command::new("status")
-                .about("Check saved machines without prompting for authentication")
+                .about("Check saved machines and their owning plugins' health answers")
                 .arg(Arg::new("machine").value_name("LABEL_OR_ID"))
                 .arg(json_flag()),
         )
         .subcommand(
             Command::new("reconnect")
-                .about("Authenticate a saved machine in this terminal and verify connectivity")
+                .about("Verify a saved machine's socket is reachable")
                 .arg(Arg::new("machine").value_name("LABEL_OR_ID").required(true)),
         )
         .subcommand(
             Command::new("add")
-                .about("Prepare the remote Herdr server and save an SSH machine, or save a socket machine with --socket")
+                .about("Save a socket machine for a server API socket path")
                 .arg(
-                    Arg::new("ssh-target").value_name("SSH_TARGET"),
+                    option("socket", "API_SOCKET_PATH")
+                        .required(true)
+                        .help("Path of the server API socket; the client socket is derived from it"),
                 )
-                .arg(
-                    option("label", "LABEL").help(
-                        "Set the machine label shown in the sidebar (defaults to the SSH host, or host/session)",
-                    ),
-                )
-                .arg(option("socket", "API_SOCKET_PATH").help(
-                    "Save a socket machine for this server API socket path instead of an SSH target",
+                .arg(option("label", "LABEL").help(
+                    "Set the machine label shown in the sidebar (defaults to the socket's parent directory)",
                 ))
-                .arg(
-                    option("remote-session", "NAME")
-                        .help("Select a session explicitly (default without an interactive terminal)"),
-                ),
+                .arg(option("plugin", "PLUGIN_ID").help(
+                    "Attribute the machine to the plugin that owns its transport",
+                )),
         )
         .subcommand(
             profile_command("rename", "Rename a saved machine").arg(
@@ -53,9 +49,7 @@ pub(super) fn command() -> Command {
 }
 
 fn profile_command(name: &'static str, about: &'static str) -> Command {
-    Command::new(name).about(about).arg(
-        Arg::new("profile-id")
-            .value_name("PROFILE_ID")
-            .required(true),
-    )
+    Command::new(name)
+        .about(about)
+        .arg(Arg::new("machine").value_name("LABEL_OR_ID").required(true))
 }

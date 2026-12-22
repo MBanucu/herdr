@@ -440,7 +440,7 @@ mod tests {
 
     #[test]
     fn endpoint_lanes_complete_independently() {
-        let remote = ClientEndpointId::Ssh(
+        let remote = ClientEndpointId::Socket(
             crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
         );
         let mut commands = commands_with_in_flight();
@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn retiring_complete_source_lane_cancels_queued_ids_and_keeps_other_lanes() {
-        let remote = ClientEndpointId::Ssh(
+        let remote = ClientEndpointId::Socket(
             crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
         );
         let mut commands = commands_with_in_flight();
@@ -584,7 +584,7 @@ mod tests {
     #[test]
     fn stale_or_unknown_responses_do_not_damage_the_live_lane() {
         let mut commands = commands_with_in_flight();
-        let unknown = ClientEndpointId::Ssh(
+        let unknown = ClientEndpointId::Socket(
             crate::client::endpoint::ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
         );
 

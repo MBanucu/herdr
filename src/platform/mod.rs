@@ -61,59 +61,6 @@ pub(crate) const fn command_shell() -> &'static str {
     }
 }
 
-/// System OpenSSH configuration path for shared Unix transport policy.
-#[cfg(unix)]
-pub(crate) const fn remote_ssh_config_system_path() -> Option<&'static str> {
-    #[cfg(target_os = "android")]
-    {
-        android::SYSTEM_SSH_CONFIG
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        Some("/etc/ssh/ssh_config")
-    }
-}
-
-/// Whether OpenSSH control-socket multiplexing fits the platform path limits.
-#[cfg(unix)]
-pub(crate) const fn remote_ssh_multiplexing_enabled() -> bool {
-    #[cfg(target_os = "android")]
-    {
-        android::SSH_MULTIPLEXING
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        true
-    }
-}
-
-/// Whether SSH private config directories may fall back to `/tmp`.
-#[cfg(unix)]
-pub(crate) const fn remote_ssh_tmp_fallback_enabled() -> bool {
-    #[cfg(target_os = "android")]
-    {
-        android::SSH_TMP_FALLBACK
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        true
-    }
-}
-
-/// Whether a remote bridge socket may fall back to `/tmp` when the private
-/// temporary directory is too long for a Unix socket path.
-#[cfg(unix)]
-pub(crate) const fn remote_bridge_tmp_fallback_enabled() -> bool {
-    #[cfg(target_os = "android")]
-    {
-        android::REMOTE_BRIDGE_TMP_FALLBACK
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        true
-    }
-}
-
 /// Explicit message when in-app self-update is disabled on this platform.
 pub(crate) const fn self_update_disabled_message() -> Option<&'static str> {
     #[cfg(target_os = "android")]
@@ -263,9 +210,6 @@ pub(crate) const fn background_update_capability() -> CapabilitySupport {
         CapabilitySupport::Disabled
     }
 }
-
-#[cfg(unix)]
-pub(crate) mod ssh_agent;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 // Native adapters construct only the event classifications their OS can report.
@@ -496,7 +440,7 @@ impl ChildExitReason {
 #[cfg(unix)]
 pub(crate) use unix_common::{
     classify_child_exit, lock_file_exclusive, lock_file_shared, poll_fd_readable, read_fd,
-    shared_ssh_control_path, try_lock_file_exclusive, unlock_file,
+    try_lock_file_exclusive, unlock_file,
 };
 #[cfg(not(unix))]
 pub(crate) fn lock_file_exclusive(file: &std::fs::File) -> std::io::Result<()> {
@@ -851,23 +795,6 @@ pub(crate) fn read_limited_reader(
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct RemoteSshConfigPaths {
-    pub(crate) user_config: Option<std::path::PathBuf>,
-    pub(crate) system_config: Option<std::path::PathBuf>,
-    pub(crate) multiplexing: bool,
-}
-
-pub(crate) const REMOTE_BRIDGE_IDLE_TIMEOUT_SUPPORTED: bool = cfg!(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos"
-));
-
-#[cfg(unix)]
-mod remote_bridge;
-#[cfg(all(test, unix))]
-mod remote_bridge_tests;
 #[cfg(unix)]
 mod unix_common;
 /// Other Unix platforms keep their existing input admission policy.
@@ -890,8 +817,8 @@ impl PtyInputGuard {
 pub(crate) mod unix_image_files;
 #[cfg(unix)]
 pub(crate) use unix_common::{
-    begin_cli_output, end_cli_output, forward_remote_bridge_stdio, ignore_server_hangup,
-    local_stream_peer_description, spawn_server_signal_monitor, ChildPipe, RemoteBridgeWake,
+    begin_cli_output, end_cli_output, ignore_server_hangup, local_stream_peer_description,
+    spawn_server_signal_monitor,
 };
 
 mod client_state;
@@ -1000,6 +927,7 @@ pub(crate) fn quote_powershell_arg(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+#[cfg(windows)]
 pub(crate) fn quote_windows_command_line_arg(value: &str) -> String {
     if !value.is_empty()
         && !value
@@ -1113,17 +1041,6 @@ impl PrefixInputSource for RealPrefixInputSource {
     fn restore(&mut self) {
         let _ = self.restore.take();
     }
-}
-
-#[cfg(not(unix))]
-pub(crate) fn shared_ssh_control_path(
-    _namespace: &std::path::Path,
-    _target: &str,
-) -> std::io::Result<std::path::PathBuf> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "interactive SSH recovery requires Unix OpenSSH multiplexing",
-    ))
 }
 
 #[cfg(all(test, any(unix, windows)))]
@@ -1298,13 +1215,6 @@ mod tests {
     fn platform_selectors_wire_the_android_provider_policy() {
         assert_eq!(DEFAULT_PANE_SHELL, android::DEFAULT_PANE_SHELL);
         assert_eq!(command_shell(), android::COMMAND_SHELL);
-        assert_eq!(remote_ssh_config_system_path(), android::SYSTEM_SSH_CONFIG);
-        assert_eq!(remote_ssh_multiplexing_enabled(), android::SSH_MULTIPLEXING);
-        assert_eq!(remote_ssh_tmp_fallback_enabled(), android::SSH_TMP_FALLBACK);
-        assert_eq!(
-            remote_bridge_tmp_fallback_enabled(),
-            android::REMOTE_BRIDGE_TMP_FALLBACK
-        );
         assert_eq!(
             self_update_disabled_message(),
             android::SELF_UPDATE_DISABLED_MESSAGE

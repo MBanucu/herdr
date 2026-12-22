@@ -10,15 +10,6 @@ use super::{AppPathPolicy, CapabilitySupport, HostPowerEvent, HostShutdownIntent
 pub(super) const DEFAULT_PANE_SHELL: &str = "/data/data/com.termux/files/usr/bin/sh";
 pub(super) const COMMAND_SHELL: &str = "/data/data/com.termux/files/usr/bin/sh";
 
-pub(super) const SYSTEM_SSH_CONFIG: Option<&str> =
-    Some("/data/data/com.termux/files/usr/etc/ssh/ssh_config");
-// Termux's private prefix leaves too little room for OpenSSH's %C expansion
-// plus its atomic staging suffix in a Unix socket path.
-pub(super) const SSH_MULTIPLEXING: bool = false;
-// Android has no generally writable /tmp.
-pub(super) const SSH_TMP_FALLBACK: bool = false;
-pub(super) const REMOTE_BRIDGE_TMP_FALLBACK: bool = false;
-
 // Shared Unix path resolution uses Termux HOME and honors XDG overrides.
 pub(super) const APP_PATHS: AppPathPolicy = AppPathPolicy {
     honors_xdg_env: true,
@@ -67,11 +58,6 @@ mod tests {
     fn termux_policy_uses_the_termux_prefix_and_disables_host_services() {
         assert_eq!(DEFAULT_PANE_SHELL, COMMAND_SHELL);
         assert!(DEFAULT_PANE_SHELL.starts_with("/data/data/com.termux/files/usr/"));
-        assert!(SYSTEM_SSH_CONFIG
-            .is_some_and(|path| path.starts_with("/data/data/com.termux/files/usr/")));
-        assert!(!SSH_MULTIPLEXING);
-        assert!(!SSH_TMP_FALLBACK);
-        assert!(!REMOTE_BRIDGE_TMP_FALLBACK);
         assert!(SELF_UPDATE_DISABLED_MESSAGE.is_some());
         assert!(!BACKGROUND_UPDATE_CHECKS);
     }

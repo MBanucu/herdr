@@ -12,16 +12,32 @@ const SELECTION_VERSION: u32 = 1;
 const MAX_CATALOG_BYTES: u64 = 64 * 1024;
 const MAX_PROFILES: usize = 64;
 pub(crate) const MAX_LABEL_BYTES: usize = 128;
-const MAX_TARGET_BYTES: usize = 1024;
 const MAX_SOCKET_PATH_BYTES: usize = 1024;
+const MAX_PLUGIN_ID_BYTES: usize = 120;
 
-fn validate_label(kind: &str, label: &str) -> Result<(), String> {
+fn validate_label(label: &str) -> Result<(), String> {
     if label.trim().is_empty() {
-        return Err(format!("{kind} endpoint label cannot be empty"));
+        return Err("machine label cannot be empty".into());
     }
     if label.len() > MAX_LABEL_BYTES || label.chars().any(char::is_control) {
         return Err(format!(
-            "{kind} endpoint label must be at most {MAX_LABEL_BYTES} bytes and contain no control characters"
+            "machine label must be at most {MAX_LABEL_BYTES} bytes and contain no control characters"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_plugin_id(plugin_id: &str) -> Result<(), String> {
+    // Same identifier alphabet as plugin manifest ids, so an owner recorded in
+    // the catalog can always name an installed plugin.
+    if plugin_id.is_empty()
+        || plugin_id.len() > MAX_PLUGIN_ID_BYTES
+        || !plugin_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'.' | b'_' | b'-'))
+    {
+        return Err(format!(
+            "plugin id must be at most {MAX_PLUGIN_ID_BYTES} bytes of letters, digits, '.', ':', '_' or '-'"
         ));
     }
     Ok(())
@@ -60,72 +76,33 @@ pub(crate) fn normalize_socket_path(path: &str) -> Result<PathBuf, String> {
 }
 static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SavedSshEndpoint {
-    pub(crate) id: ProfileId,
-    pub(crate) label: String,
-    pub(crate) target: String,
-    pub(crate) session: String,
-    pub(crate) enabled: bool,
-}
-
-impl SavedSshEndpoint {
-    pub(crate) fn new(
-        label: impl Into<String>,
-        target: impl Into<String>,
-        session: impl Into<String>,
-    ) -> Result<Self, String> {
-        let profile = Self {
-            id: ProfileId::generate(),
-            label: label.into(),
-            target: target.into(),
-            session: session.into(),
-            enabled: true,
-        };
-        profile.validate()?;
-        Ok(profile)
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        ProfileId::parse(self.id.to_string())?;
-        validate_label("SSH", &self.label)?;
-        if self.target.len() > MAX_TARGET_BYTES || self.target.chars().any(char::is_control) {
-            return Err(format!(
-                "SSH target must be at most {MAX_TARGET_BYTES} bytes and contain no control characters"
-            ));
-        }
-        crate::remote::validate_remote_target(&self.target).map(|_| ())?;
-        let authority = self.target.strip_prefix("ssh://").unwrap_or(&self.target);
-        if authority
-            .rsplit_once('@')
-            .is_some_and(|(userinfo, _)| userinfo.contains(':'))
-        {
-            return Err("SSH target must not contain a password".into());
-        }
-        crate::session::validate_name(&self.session)?;
-        Ok(())
-    }
-}
-
+/// The one saved-machine profile kind: a socket pair served by whoever owns
+/// the transport. `path` is the server's API socket; the client socket is
+/// derived from it. `plugin` optionally attributes the machine to the plugin
+/// that set the socket up and owns its lifecycle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SavedSocketEndpoint {
     pub(crate) id: ProfileId,
     pub(crate) label: String,
-    /// Absolute path of the server's API socket. The client socket is derived
-    /// from it the same way `HERDR_SOCKET_PATH` derivation works.
     pub(crate) path: PathBuf,
     pub(crate) enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) plugin: Option<String>,
 }
 
 impl SavedSocketEndpoint {
-    pub(crate) fn new(label: impl Into<String>, path: &str) -> Result<Self, String> {
+    pub(crate) fn new(
+        label: impl Into<String>,
+        path: &str,
+        plugin: Option<String>,
+    ) -> Result<Self, String> {
         let profile = Self {
             id: ProfileId::generate(),
             label: label.into(),
             path: normalize_socket_path(path)?,
             enabled: true,
+            plugin,
         };
         profile.validate()?;
         Ok(profile)
@@ -137,7 +114,7 @@ impl SavedSocketEndpoint {
 
     fn validate(&self) -> Result<(), String> {
         ProfileId::parse(self.id.to_string())?;
-        validate_label("socket", &self.label)?;
+        validate_label(&self.label)?;
         let path = self.path.to_string_lossy();
         if path.is_empty() || !self.path.is_absolute() {
             return Err("socket endpoint path must be an absolute path".into());
@@ -146,6 +123,9 @@ impl SavedSocketEndpoint {
             return Err(format!(
                 "socket endpoint path must be at most {MAX_SOCKET_PATH_BYTES} bytes and contain no control characters"
             ));
+        }
+        if let Some(plugin) = &self.plugin {
+            validate_plugin_id(plugin)?;
         }
         Ok(())
     }
@@ -157,10 +137,31 @@ pub(crate) struct EndpointCatalog {
     pub(crate) version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) selected_profile: Option<ProfileId>,
-    #[serde(default)]
-    pub(crate) ssh: Vec<SavedSshEndpoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) socket: Vec<SavedSocketEndpoint>,
+}
+
+/// Wire shape used only while loading, so a catalog written before machines
+/// became socket-only produces a clear migration error naming the SSH
+/// profiles instead of an opaque unknown-field failure or silent data loss.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEndpointCatalog {
+    version: u32,
+    #[serde(default)]
+    selected_profile: Option<ProfileId>,
+    #[serde(default)]
+    ssh: Vec<RawLegacySshEndpoint>,
+    #[serde(default)]
+    socket: Vec<SavedSocketEndpoint>,
+}
+
+#[derive(Deserialize)]
+struct RawLegacySshEndpoint {
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    target: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -175,7 +176,6 @@ impl Default for EndpointCatalog {
         Self {
             version: CATALOG_VERSION,
             selected_profile: None,
-            ssh: Vec::new(),
             socket: Vec::new(),
         }
     }
@@ -192,19 +192,12 @@ impl EndpointCatalog {
     }
 
     pub(crate) fn profile_label_exists(&self, label: &str, except: Option<&ProfileId>) -> bool {
-        self.ssh
+        self.socket
             .iter()
             .any(|profile| profile.label == label && Some(&profile.id) != except)
-            || self
-                .socket
-                .iter()
-                .any(|profile| profile.label == label && Some(&profile.id) != except)
     }
 
     fn check_new_label(&self, label: &str) -> Result<(), String> {
-        // Labels stay unambiguous across endpoint kinds so `--machine <label>`
-        // never has to guess. Duplicate labels within SSH profiles remain a
-        // legacy possibility and are reported as ambiguous at resolve time.
         if self.profile_label_exists(label, None) {
             return Err(format!(
                 "a machine named '{label}' already exists; pass --label to choose another name"
@@ -223,25 +216,15 @@ impl EndpointCatalog {
             .any(|profile| &profile.id == selected && profile.enabled)
         {
             super::ClientEndpointId::Socket(selected.clone())
-        } else if self
-            .ssh
-            .iter()
-            .any(|profile| &profile.id == selected && profile.enabled)
-        {
-            super::ClientEndpointId::Ssh(selected.clone())
         } else {
             super::ClientEndpointId::Local
         }
     }
 
     fn selected_is_valid(&self, selected: &ProfileId) -> bool {
-        self.ssh
+        self.socket
             .iter()
             .any(|profile| &profile.id == selected && profile.enabled)
-            || self
-                .socket
-                .iter()
-                .any(|profile| &profile.id == selected && profile.enabled)
     }
 
     fn load_from_paths(catalog_path: &Path, selection_path: &Path) -> Result<Self, String> {
@@ -291,46 +274,24 @@ impl EndpointCatalog {
         store_private_json(path, &content, "endpoint selection")
     }
 
-    pub(crate) fn add_ssh(
-        &mut self,
-        label: impl Into<String>,
-        target: impl Into<String>,
-        session: impl Into<String>,
-    ) -> Result<ProfileId, String> {
-        if self.ssh.len() >= MAX_PROFILES {
-            return Err(format!("at most {MAX_PROFILES} SSH endpoints can be saved"));
-        }
-        let profile = SavedSshEndpoint::new(label, target, session)?;
-        if self
-            .socket
-            .iter()
-            .any(|socket| socket.label == profile.label)
-        {
-            return Err(format!(
-                "a machine named '{}' already exists; pass --label to choose another name",
-                profile.label
-            ));
-        }
-        let id = profile.id.clone();
-        self.ssh.push(profile);
-        Ok(id)
-    }
-
     pub(crate) fn add_socket(
         &mut self,
         label: impl Into<String>,
         path: &str,
+        plugin: Option<String>,
     ) -> Result<ProfileId, String> {
         if self.socket.len() >= MAX_PROFILES {
-            return Err(format!(
-                "at most {MAX_PROFILES} socket endpoints can be saved"
-            ));
+            return Err(format!("at most {MAX_PROFILES} machines can be saved"));
         }
-        let profile = SavedSocketEndpoint::new(label, path)?;
+        let profile = SavedSocketEndpoint::new(label, path, plugin)?;
         self.check_new_label(&profile.label)?;
         let id = profile.id.clone();
         self.socket.push(profile);
         Ok(id)
+    }
+
+    pub(crate) fn profile(&self, id: &ProfileId) -> Option<&SavedSocketEndpoint> {
+        self.socket.iter().find(|profile| &profile.id == id)
     }
 
     pub(crate) fn rename_profile(
@@ -339,23 +300,10 @@ impl EndpointCatalog {
         label: impl Into<String>,
     ) -> Result<bool, String> {
         let label = label.into();
-        let collides_across_kinds = self.profile_label_exists(&label, Some(id))
-            && (self.socket.iter().any(|profile| &profile.id == id)
-                || self
-                    .socket
-                    .iter()
-                    .any(|profile| profile.label == label && &profile.id != id));
-        if collides_across_kinds {
+        if self.profile_label_exists(&label, Some(id)) {
             return Err(format!(
                 "a machine named '{label}' already exists; pass --label to choose another name"
             ));
-        }
-        if let Some(index) = self.ssh.iter().position(|profile| &profile.id == id) {
-            let mut renamed = self.ssh[index].clone();
-            renamed.label = label;
-            renamed.validate()?;
-            self.ssh[index] = renamed;
-            return Ok(true);
         }
         if let Some(index) = self.socket.iter().position(|profile| &profile.id == id) {
             let mut renamed = self.socket[index].clone();
@@ -368,13 +316,12 @@ impl EndpointCatalog {
     }
 
     pub(crate) fn remove_profile(&mut self, id: &ProfileId) -> bool {
-        let previous_len = self.ssh.len() + self.socket.len();
-        self.ssh.retain(|profile| &profile.id != id);
+        let previous_len = self.socket.len();
         self.socket.retain(|profile| &profile.id != id);
         if self.selected_profile.as_ref() == Some(id) {
             self.selected_profile = None;
         }
-        self.ssh.len() + self.socket.len() != previous_len
+        self.socket.len() != previous_len
     }
 
     pub(crate) fn select_local(&mut self) {
@@ -387,8 +334,7 @@ impl EndpointCatalog {
                 self.select_local();
                 true
             }
-            super::ClientEndpointId::Ssh(profile_id)
-            | super::ClientEndpointId::Socket(profile_id) => self.select_profile(profile_id),
+            super::ClientEndpointId::Socket(profile_id) => self.select_profile(profile_id),
         }
     }
 
@@ -400,25 +346,13 @@ impl EndpointCatalog {
         true
     }
 
-    pub(crate) fn has_enabled_ssh(&self) -> bool {
-        self.ssh.iter().any(|profile| profile.enabled)
-    }
-
-    pub(crate) fn has_enabled_remote(&self) -> bool {
-        self.has_enabled_ssh() || self.socket.iter().any(|profile| profile.enabled)
-    }
-
-    pub(crate) fn contains_enabled_target_session(&self, target: &str, session: &str) -> bool {
-        self.ssh.iter().any(|profile| {
-            profile.enabled && profile.target == target && profile.session == session
-        })
+    pub(crate) fn has_enabled_machine(&self) -> bool {
+        self.socket.iter().any(|profile| profile.enabled)
     }
 
     pub(crate) fn set_enabled(&mut self, id: &ProfileId, enabled: bool) -> bool {
-        let found = if let Some(profile) = self.ssh.iter_mut().find(|profile| &profile.id == id) {
-            profile.enabled = enabled;
-            true
-        } else if let Some(profile) = self.socket.iter_mut().find(|profile| &profile.id == id) {
+        let found = if let Some(profile) = self.socket.iter_mut().find(|profile| &profile.id == id)
+        {
             profile.enabled = enabled;
             true
         } else {
@@ -437,33 +371,20 @@ impl EndpointCatalog {
                 self.version
             ));
         }
-        if self.ssh.len() > MAX_PROFILES || self.socket.len() > MAX_PROFILES {
+        if self.socket.len() > MAX_PROFILES {
             return Err(format!(
-                "endpoint catalog contains more than {MAX_PROFILES} profiles of one kind"
+                "endpoint catalog contains more than {MAX_PROFILES} machines"
             ));
         }
         let mut ids = HashSet::new();
-        for profile in &self.ssh {
-            profile.validate()?;
-            if !ids.insert(profile.id.clone()) {
-                return Err(format!("duplicate endpoint profile id {}", profile.id));
-            }
-        }
+        let mut labels = HashSet::new();
         for profile in &self.socket {
             profile.validate()?;
             if !ids.insert(profile.id.clone()) {
                 return Err(format!("duplicate endpoint profile id {}", profile.id));
             }
-            if self.ssh.iter().any(|ssh| ssh.label == profile.label)
-                || self
-                    .socket
-                    .iter()
-                    .any(|socket| socket.id != profile.id && socket.label == profile.label)
-            {
-                return Err(format!(
-                    "duplicate machine label '{}' across endpoint kinds",
-                    profile.label
-                ));
+            if !labels.insert(profile.label.clone()) {
+                return Err(format!("duplicate machine label '{}'", profile.label));
             }
         }
         if self
@@ -500,8 +421,40 @@ impl EndpointCatalog {
         if content.len() as u64 > MAX_CATALOG_BYTES {
             return Err("endpoint catalog exceeds the storage limit".into());
         }
-        let catalog: Self = serde_json::from_str(&content)
+        let raw: RawEndpointCatalog = serde_json::from_str(&content)
             .map_err(|error| format!("stored endpoint catalog is invalid: {error}"))?;
+        if !raw.ssh.is_empty() {
+            // Migration decision: refuse to load rather than silently dropping
+            // SSH profiles on the next catalog write. The file is untouched,
+            // so no profile is lost; the user recreates each machine as a
+            // socket machine (usually via the owning transport plugin's
+            // addmachine action) and removes the legacy entries.
+            let names = raw
+                .ssh
+                .iter()
+                .map(|profile| match (&profile.label, &profile.target) {
+                    (Some(label), Some(target)) => format!("'{label}' ({target})"),
+                    (Some(label), None) => format!("'{label}'"),
+                    (None, Some(target)) => target.clone(),
+                    (None, None) => "unnamed".to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "endpoint catalog {} contains {} legacy SSH machine(s) ({names}); \
+                 machines are socket-only now and SSH profiles are not loaded or deleted. \
+                 Recreate each machine with `herdr machine add --socket <path>` \
+                 (a transport plugin can serve the socket pair), then remove the \
+                 \"ssh\" entries from the catalog file",
+                path.display(),
+                raw.ssh.len()
+            ));
+        }
+        let catalog = Self {
+            version: raw.version,
+            selected_profile: raw.selected_profile,
+            socket: raw.socket,
+        };
         catalog.validate()?;
         Ok(catalog)
     }
@@ -599,304 +552,132 @@ mod tests {
     }
 
     #[test]
-    fn catalog_roundtrip_persists_profiles_without_secret_fields() {
+    fn catalog_roundtrip_persists_socket_profiles_with_owner() {
         let path = path("roundtrip");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         let mut catalog = EndpointCatalog::default();
         let id = catalog
-            .add_ssh("Build", "ssh://dev@build.example:2222", "agents")
+            .add_socket(
+                "nixos",
+                "/home/example/.local/share/herdr/machines/nixos/herdr.sock",
+                Some("example.ssh".into()),
+            )
+            .unwrap();
+        let plain = catalog
+            .add_socket("plain", "/tmp/herdr-plain/herdr.sock", None)
             .unwrap();
         assert!(catalog.select_profile(&id));
         catalog.store_to_path(&path).unwrap();
 
         let encoded = std::fs::read_to_string(&path).unwrap();
-        assert!(!encoded.contains("password"));
-        assert!(!encoded.contains("private_key"));
-        assert!(!encoded.contains("control_socket"));
+        assert!(encoded.contains("\"plugin\": \"example.ssh\""));
+        assert!(!encoded.contains("ssh\": ["));
         let loaded = EndpointCatalog::load_from_path(&path).unwrap();
         assert_eq!(loaded, catalog);
-        assert_eq!(loaded.ssh[0].id, id);
+        assert_eq!(loaded.socket[0].id, id);
+        assert_eq!(loaded.socket[0].plugin.as_deref(), Some("example.ssh"));
+        assert_eq!(loaded.profile(&plain).unwrap().plugin, None);
+        assert_eq!(
+            loaded.socket[0].client_socket_path(),
+            PathBuf::from("/home/example/.local/share/herdr/machines/nixos/herdr-client.sock")
+        );
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
-    fn duplicate_target_and_session_profiles_keep_distinct_opaque_ids() {
-        let mut catalog = EndpointCatalog::default();
-        let first = catalog.add_ssh("One", "build", "default").unwrap();
-        let second = catalog.add_ssh("Two", "build", "default").unwrap();
-        assert_ne!(first, second);
+    fn legacy_ssh_catalog_is_a_clear_migration_error_and_file_is_untouched() {
+        let path = path("legacy-ssh");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let content = r#"{
+              "version": 1,
+              "ssh": [{
+                "id": "0123456789abcdef0123456789abcdef",
+                "label": "Build",
+                "target": "build.example",
+                "session": "default",
+                "enabled": true
+              }],
+              "socket": [{
+                "id": "fedcba9876543210fedcba9876543210",
+                "label": "muse",
+                "path": "/tmp/herdr-muse/herdr.sock",
+                "enabled": true
+              }]
+            }"#;
+        std::fs::write(&path, content).unwrap();
+        let error = EndpointCatalog::load_from_path(&path).unwrap_err();
+        assert!(error.contains("legacy SSH machine"), "{error}");
+        assert!(error.contains("'Build' (build.example)"), "{error}");
+        assert!(error.contains("machine add --socket"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
-    fn catalog_rejects_passwords_embedded_in_ssh_targets() {
+    fn empty_legacy_ssh_array_loads_and_is_not_rewritten() {
+        let path = path("empty-ssh");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"version":1,"ssh":[],"socket":[]}"#).unwrap();
+        let loaded = EndpointCatalog::load_from_path(&path).unwrap();
+        loaded.store_to_path(&path).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("ssh"));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn labels_are_unique_and_rename_checks_collisions() {
+        let mut catalog = EndpointCatalog::default();
+        let first = catalog
+            .add_socket("muse", "/tmp/herdr-muse/herdr.sock", None)
+            .unwrap();
+        assert!(catalog
+            .add_socket("muse", "/tmp/other/herdr.sock", None)
+            .is_err());
+        let second = catalog
+            .add_socket("build", "/tmp/herdr-build/herdr.sock", None)
+            .unwrap();
+        assert!(catalog.rename_profile(&second, "muse").is_err());
+        assert!(catalog.rename_profile(&first, "muse").unwrap());
+        assert!(catalog.rename_profile(&first, "renamed").unwrap());
+        assert_eq!(catalog.profile(&first).unwrap().label, "renamed");
+    }
+
+    #[test]
+    fn plugin_owner_is_validated() {
         let mut catalog = EndpointCatalog::default();
         assert!(catalog
-            .add_ssh("Build", "ssh://dev:secret@build.example", "default")
-            .unwrap_err()
-            .contains("must not contain a password"));
-        assert!(catalog
-            .add_ssh("Build", "dev:secret@build.example", "default")
+            .add_socket("x", "/tmp/x/herdr.sock", Some("bad id!".into()))
             .is_err());
         assert!(catalog
-            .add_ssh("Build", "ssh://dev@[::1]:2222", "default")
+            .add_socket("x", "/tmp/x/herdr.sock", Some("example.ssh".into()))
             .is_ok());
     }
 
     #[test]
-    fn interactive_bootstrap_matches_only_enabled_target_and_session() {
-        let mut catalog = EndpointCatalog::default();
-        let id = catalog.add_ssh("Build", "build", "agents").unwrap();
-        assert!(catalog.contains_enabled_target_session("build", "agents"));
-        assert!(!catalog.contains_enabled_target_session("build", "default"));
-        assert!(catalog.set_enabled(&id, false));
-        assert!(!catalog.contains_enabled_target_session("build", "agents"));
-    }
-
-    #[test]
-    fn rename_changes_only_the_machine_label() {
-        let mut catalog = EndpointCatalog::default();
-        let id = catalog.add_ssh("Old", "build", "agents").unwrap();
-        let original = catalog.ssh[0].clone();
-
-        assert!(catalog.rename_profile(&id, "New").unwrap());
-        assert_eq!(catalog.ssh[0].label, "New");
-        assert_eq!(catalog.ssh[0].id, original.id);
-        assert_eq!(catalog.ssh[0].target, original.target);
-        assert_eq!(catalog.ssh[0].session, original.session);
-        assert!(catalog.rename_profile(&id, "\n").is_err());
-        assert_eq!(catalog.ssh[0].label, "New");
-    }
-
-    #[test]
-    fn removal_and_disable_return_selection_to_local() {
-        let mut catalog = EndpointCatalog::default();
-        let first = catalog.add_ssh("One", "one", "default").unwrap();
-        assert!(catalog.select_profile(&first));
-        assert!(catalog.set_enabled(&first, false));
-        assert_eq!(catalog.selected_profile, None);
-
-        assert!(catalog.set_enabled(&first, true));
-        assert!(catalog.select_profile(&first));
-        assert!(catalog.remove_profile(&first));
-        assert_eq!(catalog.selected_profile, None);
-    }
-
-    #[test]
-    fn catalog_rejects_unknown_fields_instead_of_retaining_possible_secrets() {
-        let path = path("unknown-field");
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            r#"{
-              "version": 1,
-              "ssh": [{
-                "id": "0123456789abcdef0123456789abcdef",
-                "label": "Build",
-                "target": "build",
-                "session": "default",
-                "enabled": true,
-                "password": "must-not-be-accepted"
-              }]
-            }"#,
-        )
-        .unwrap();
-        assert!(EndpointCatalog::load_from_path(&path)
-            .unwrap_err()
-            .contains("unknown field"));
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn storing_selection_does_not_rewrite_profile_membership() {
-        let catalog_path = path("separate-selection");
-        let selection_path = catalog_path.with_file_name("selection.json");
-        let _ = std::fs::remove_dir_all(catalog_path.parent().unwrap());
-        let mut catalog = EndpointCatalog::default();
-        let id = catalog.add_ssh("Build", "build", "agents").unwrap();
-        catalog.store_to_path(&catalog_path).unwrap();
-        let profiles_before = std::fs::read(&catalog_path).unwrap();
-
-        assert!(catalog.select_profile(&id));
-        catalog.store_selection_to_path(&selection_path).unwrap();
-
-        assert_eq!(std::fs::read(&catalog_path).unwrap(), profiles_before);
-        assert_eq!(
-            load_selection_from_path(&selection_path)
-                .unwrap()
-                .unwrap()
-                .selected_profile,
-            Some(id)
-        );
-        std::fs::remove_dir_all(catalog_path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn malformed_selection_does_not_discard_saved_profiles() {
-        let catalog_path = path("malformed-selection");
-        let selection_path = catalog_path.with_file_name("selection.json");
-        let _ = std::fs::remove_dir_all(catalog_path.parent().unwrap());
-        let mut catalog = EndpointCatalog::default();
-        let id = catalog.add_ssh("Build", "build", "agents").unwrap();
-        catalog.store_to_path(&catalog_path).unwrap();
-        std::fs::write(&selection_path, b"not json").unwrap();
-
-        let loaded = EndpointCatalog::load_from_paths(&catalog_path, &selection_path).unwrap();
-        assert_eq!(loaded.ssh.len(), 1);
-        assert_eq!(loaded.ssh[0].id, id);
-        assert_eq!(loaded.selected_profile, None);
-        std::fs::remove_dir_all(catalog_path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn absent_selected_profile_falls_back_without_discarding_catalog() {
-        let catalog_path = path("absent-selection");
-        let selection_path = catalog_path.with_file_name("selection.json");
-        let _ = std::fs::remove_dir_all(catalog_path.parent().unwrap());
-        let mut catalog = EndpointCatalog::default();
-        let saved = catalog.add_ssh("Build", "build", "agents").unwrap();
-        catalog.store_to_path(&catalog_path).unwrap();
-        let missing = ProfileId::parse("fedcba9876543210fedcba9876543210").unwrap();
-        store_private_json(
-            &selection_path,
-            &serde_json::to_vec(&EndpointSelection {
-                version: SELECTION_VERSION,
-                selected_profile: Some(missing),
-            })
-            .unwrap(),
-            "endpoint selection",
-        )
-        .unwrap();
-
-        let loaded = EndpointCatalog::load_from_paths(&catalog_path, &selection_path).unwrap();
-        assert_eq!(loaded.ssh[0].id, saved);
-        assert_eq!(loaded.selected_profile, None);
-        std::fs::remove_dir_all(catalog_path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn invalid_or_missing_selected_profile_is_rejected() {
-        let catalog = EndpointCatalog {
-            selected_profile: Some(ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap()),
-            ..EndpointCatalog::default()
-        };
-        assert!(catalog.validate().is_err());
-    }
-
-    #[test]
-    fn socket_profiles_roundtrip_next_to_ssh_profiles() {
-        let path = path("socket-roundtrip");
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-        let mut catalog = EndpointCatalog::default();
-        catalog.add_ssh("Build", "build", "agents").unwrap();
-        let socket_id = catalog
-            .add_socket("muse", "/home/example/.config/herdr-muse/herdr.sock")
-            .unwrap();
-        assert!(catalog.select_profile(&socket_id));
-        assert_eq!(
-            catalog.selected_endpoint_id(),
-            super::super::ClientEndpointId::Socket(socket_id.clone())
-        );
-        assert!(!catalog.selected_endpoint_id().is_local());
-        catalog.store_to_path(&path).unwrap();
-
-        let loaded = EndpointCatalog::load_from_path(&path).unwrap();
-        assert_eq!(loaded, catalog);
-        assert_eq!(
-            loaded.socket[0].client_socket_path(),
-            PathBuf::from("/home/example/.config/herdr-muse/herdr-client.sock")
-        );
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn old_ssh_only_catalog_loads_without_socket_field() {
-        let path = path("old-ssh-only");
-        let _ = std::fs::remove_dir_all(path.parent().unwrap());
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            r#"{
-              "version": 1,
-              "ssh": [{
-                "id": "0123456789abcdef0123456789abcdef",
-                "label": "Build",
-                "target": "build",
-                "session": "default",
-                "enabled": true
-              }]
-            }"#,
-        )
-        .unwrap();
-        let loaded = EndpointCatalog::load_from_path(&path).unwrap();
-        assert_eq!(loaded.ssh.len(), 1);
-        assert!(loaded.socket.is_empty());
-        // Storing an SSH-only catalog does not add an empty socket field.
-        loaded.store_to_path(&path).unwrap();
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("socket"));
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn socket_path_normalization_expands_home_and_rejects_control_characters() {
-        let home = std::env::var_os("HOME").expect("HOME set in test environment");
-        assert_eq!(
-            normalize_socket_path("~/.config/herdr-muse/herdr.sock").unwrap(),
-            PathBuf::from(home).join(".config/herdr-muse/herdr.sock")
-        );
-        let relative = normalize_socket_path("herdr.sock").unwrap();
-        assert!(relative.is_absolute());
-        assert!(relative.ends_with("herdr.sock"));
-        assert!(normalize_socket_path("/tmp/herdr\u{7}.sock").is_err());
-        assert!(normalize_socket_path("").is_err());
-    }
-
-    #[test]
-    fn labels_cannot_collide_across_endpoint_kinds() {
-        let mut catalog = EndpointCatalog::default();
-        catalog.add_ssh("muse", "build", "default").unwrap();
-        assert!(catalog
-            .add_socket("muse", "/tmp/herdr-muse/herdr.sock")
-            .is_err());
-
-        let mut catalog = EndpointCatalog::default();
-        let socket_id = catalog
-            .add_socket("muse", "/tmp/herdr-muse/herdr.sock")
-            .unwrap();
-        assert!(catalog.add_ssh("muse", "build", "default").is_err());
-        assert!(catalog.add_socket("muse", "/tmp/other/herdr.sock").is_err());
-        let ssh_id = catalog.add_ssh("build", "build", "default").unwrap();
-        assert!(catalog.rename_profile(&ssh_id, "muse").is_err());
-        assert!(catalog.rename_profile(&socket_id, "build").is_err());
-        assert!(catalog.rename_profile(&socket_id, "muse").unwrap());
-    }
-
-    #[test]
-    fn socket_selection_removal_and_disable_return_to_local() {
+    fn selection_removal_and_disable_return_to_local() {
         let mut catalog = EndpointCatalog::default();
         let id = catalog
-            .add_socket("muse", "/tmp/herdr-muse/herdr.sock")
+            .add_socket("muse", "/tmp/herdr-muse/herdr.sock", None)
             .unwrap();
         assert!(catalog.select_profile(&id));
         assert!(catalog.set_enabled(&id, false));
         assert_eq!(catalog.selected_profile, None);
         assert!(catalog.set_enabled(&id, true));
         assert!(catalog.select_profile(&id));
+        assert_eq!(
+            catalog.selected_endpoint_id(),
+            super::super::ClientEndpointId::Socket(id.clone())
+        );
         assert!(catalog.remove_profile(&id));
         assert_eq!(catalog.selected_profile, None);
         assert!(catalog.socket.is_empty());
     }
 
     #[test]
-    fn catalog_rejects_duplicate_ids_and_unknown_socket_fields() {
-        let mut catalog = EndpointCatalog::default();
-        let ssh_id = catalog.add_ssh("Build", "build", "default").unwrap();
-        let mut socket = SavedSocketEndpoint::new("muse", "/tmp/herdr-muse/herdr.sock").unwrap();
-        socket.id = ssh_id;
-        catalog.socket.push(socket);
-        assert!(catalog.validate().is_err());
-
-        let path = path("unknown-socket-field");
+    fn catalog_rejects_unknown_fields_and_duplicate_ids() {
+        let path = path("unknown-field");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
@@ -917,5 +698,46 @@ mod tests {
             .unwrap_err()
             .contains("unknown field"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+        let mut catalog = EndpointCatalog::default();
+        let id = catalog
+            .add_socket("one", "/tmp/one/herdr.sock", None)
+            .unwrap();
+        let mut duplicate = SavedSocketEndpoint::new("two", "/tmp/two/herdr.sock", None).unwrap();
+        duplicate.id = id;
+        catalog.socket.push(duplicate);
+        assert!(catalog.validate().is_err());
+    }
+
+    #[test]
+    fn socket_path_normalization_expands_home_and_rejects_control_characters() {
+        let home = std::env::var_os("HOME").expect("HOME set in test environment");
+        assert_eq!(
+            normalize_socket_path("~/.config/herdr-muse/herdr.sock").unwrap(),
+            PathBuf::from(home).join(".config/herdr-muse/herdr.sock")
+        );
+        let relative = normalize_socket_path("herdr.sock").unwrap();
+        assert!(relative.is_absolute());
+        assert!(relative.ends_with("herdr.sock"));
+        assert!(normalize_socket_path("/tmp/herdr\u{7}.sock").is_err());
+        assert!(normalize_socket_path("").is_err());
+    }
+
+    #[test]
+    fn malformed_selection_does_not_discard_saved_profiles() {
+        let catalog_path = path("malformed-selection");
+        let selection_path = catalog_path.with_file_name("selection.json");
+        let _ = std::fs::remove_dir_all(catalog_path.parent().unwrap());
+        let mut catalog = EndpointCatalog::default();
+        let id = catalog
+            .add_socket("muse", "/tmp/herdr-muse/herdr.sock", None)
+            .unwrap();
+        catalog.store_to_path(&catalog_path).unwrap();
+        std::fs::write(&selection_path, b"not json").unwrap();
+        let loaded = EndpointCatalog::load_from_paths(&catalog_path, &selection_path).unwrap();
+        assert_eq!(loaded.socket.len(), 1);
+        assert_eq!(loaded.socket[0].id, id);
+        assert_eq!(loaded.selected_profile, None);
+        std::fs::remove_dir_all(catalog_path.parent().unwrap()).unwrap();
     }
 }
