@@ -74,6 +74,14 @@ pub struct ClientShellSurfaceSetParams {
     pub active: bool,
 }
 
+/// Reports which client-shell overlay is currently open, by snake_case kind
+/// name (for example "help" for the keybinds dialog), or null when no
+/// overlay is open. The last report wins when several clients are attached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ClientOverlayReportParams {
+    pub overlay: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SplitDirection {

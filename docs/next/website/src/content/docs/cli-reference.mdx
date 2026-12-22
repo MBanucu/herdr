@@ -417,6 +417,13 @@ for 30 seconds. A stalled stream can end without a final `terminal.closed` recor
 the pane and other clients keep running. Quiet panes do not trigger this timeout.
 `terminal title clear` hands the outer terminal window title back to `ui.window_title`.
 
+Show which client-shell overlay (dialog) is currently open, for example the
+keybinds dialog:
+
+```bash
+herdr client overlay
+```
+
 ## Output waits
 
 Wait for output in a pane:

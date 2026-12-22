@@ -292,6 +292,28 @@ pub(super) enum ClientShellOverlayKind {
     Settings,
 }
 
+impl ClientShellOverlayKind {
+    /// Snake_case wire name reported to the server via
+    /// `client.overlay.report`.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Onboarding => "onboarding",
+            Self::ProductAnnouncement => "product_announcement",
+            Self::ReleaseNotes => "release_notes",
+            Self::Rename => "rename",
+            Self::ConfirmClose => "confirm_close",
+            Self::Help => "help",
+            Self::Navigator => "navigator",
+            Self::WorktreeCreate => "worktree_create",
+            Self::WorktreeOpen => "worktree_open",
+            Self::WorktreeRemove => "worktree_remove",
+            Self::ContextMenu => "context_menu",
+            Self::GlobalMenu => "global_menu",
+            Self::Settings => "settings",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum ClientRenameTarget {
     NewWorkspace {
@@ -619,6 +641,8 @@ impl ClientShellOverlay {
 #[derive(Debug)]
 pub(super) enum PendingEndpointKind {
     Generic,
+    /// Fire-and-forget overlay report; errors are swallowed silently.
+    ClientOverlayReport,
     ProductAnnouncementDismiss {
         version: String,
         id: String,
@@ -904,6 +928,11 @@ pub(crate) struct ClientShellState {
     pub(super) pending_workspace_highlight: Option<PendingWorkspaceHighlight>,
     pub(super) reveal_navigation_workspace: bool,
     pub(super) overlay: Option<ClientShellOverlay>,
+    /// Last overlay kind reported to the active endpoint, with the endpoint
+    /// and server boot it was reported to. None means not yet reported (or
+    /// the last report failed), so the next input reports the current kind.
+    pub(super) last_reported_overlay:
+        Option<(ClientEndpointId, String, Option<ClientShellOverlayKind>)>,
     pub(super) previous_pane_id: Option<String>,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
     pub(super) link_hover: Option<super::link_hover::LinkHover>,
@@ -1083,6 +1112,7 @@ impl ClientShellState {
             reveal_navigation_workspace: false,
             overlay,
             previous_pane_id: None,
+            last_reported_overlay: None,
             pane_mouse_gesture: None,
             link_hover: None,
             url_click_consumes_until_up: false,

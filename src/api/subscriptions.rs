@@ -181,6 +181,9 @@ impl ActiveSubscription {
                 Ok(event_subscription(EventKind::PaneAgentDetected))
             }
             Subscription::LayoutUpdated {} => Ok(event_subscription(EventKind::LayoutUpdated)),
+            Subscription::ClientOverlayChanged {} => {
+                Ok(event_subscription(EventKind::ClientOverlayChanged))
+            }
             Subscription::PaneAgentTurnEvent { pane_id, since_seq } => {
                 // since_seq replays retained history (per-pane ring buffer
                 // events are also in the hub); without it, only new events.

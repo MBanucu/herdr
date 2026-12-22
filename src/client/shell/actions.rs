@@ -310,6 +310,62 @@ impl ClientShellState {
         self.push_endpoint_method_with_kind(method, PendingEndpointKind::Generic, outcome);
     }
 
+    /// Report the current overlay kind to the server when it changed since
+    /// the last report to this endpoint/boot, so API clients and plugin
+    /// hooks can observe client dialogs (for example the keybinds dialog).
+    /// Fire-and-forget: an older server without the method, an offline
+    /// endpoint, or a rejected report never surfaces an error; a failed
+    /// report is retried on the next input.
+    pub(super) fn report_overlay_if_changed(&mut self, outcome: &mut ClientShellInput) {
+        let current = self.overlay.as_ref().map(ClientShellOverlay::kind);
+        let Some(boot_id) = self
+            .snapshot
+            .as_deref()
+            .map(|snapshot| snapshot.boot_id.clone())
+        else {
+            return;
+        };
+        let reported = (self.active_endpoint_id.clone(), boot_id, current);
+        if self.last_reported_overlay.as_ref() == Some(&reported) {
+            return;
+        }
+        if current.is_none()
+            && self
+                .last_reported_overlay
+                .as_ref()
+                .is_none_or(|(_, _, kind)| kind.is_none())
+        {
+            // Nothing was ever reported open, and the server default is
+            // already "no overlay"; do not send a redundant null report on
+            // the first input or after an endpoint/boot change.
+            self.last_reported_overlay = Some(reported);
+            return;
+        }
+        if !self.endpoint_is_online(&self.active_endpoint_id) {
+            return;
+        }
+        let method = crate::api::schema::Method::ClientOverlayReport(
+            crate::api::schema::ClientOverlayReportParams {
+                overlay: current.map(|kind| kind.name().to_owned()),
+            },
+        );
+        if !self.endpoint_advertises_method(&method) {
+            // Older server, or negotiation has not finished: stay silent.
+            // Do not remember the check, so a later input retries once the
+            // advertised method list arrives; an older server simply never
+            // advertises it and the report is skipped each time the overlay
+            // changes.
+            return;
+        }
+        if self.push_endpoint_method_with_kind(
+            method,
+            PendingEndpointKind::ClientOverlayReport,
+            outcome,
+        ) {
+            self.last_reported_overlay = Some(reported);
+        }
+    }
+
     pub(super) fn push_endpoint_notice(
         &mut self,
         kind: ClientEndpointNoticeKind,
@@ -533,7 +589,11 @@ impl ClientShellState {
                 self.pending_workspace_highlight = None;
             }
             let code = error.code.as_deref().unwrap_or("invalid_response");
-            if !matches!(
+            if matches!(pending.kind, PendingEndpointKind::ClientOverlayReport) {
+                // Silent by design; forget the report so the next input
+                // retries with the then-current overlay kind.
+                self.last_reported_overlay = None;
+            } else if !matches!(
                 code,
                 "confirmation_required" | "stale_content" | "stale_target"
             ) {
@@ -567,7 +627,7 @@ impl ClientShellState {
             }
         }
         match pending.kind {
-            PendingEndpointKind::Generic => {}
+            PendingEndpointKind::Generic | PendingEndpointKind::ClientOverlayReport => {}
             PendingEndpointKind::PaneLinkResolve { .. } => unreachable!("handled above"),
             PendingEndpointKind::ProductAnnouncementDismiss { version, id } => {
                 return match result {

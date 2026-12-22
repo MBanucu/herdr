@@ -1064,6 +1064,45 @@ impl App {
             Method::CommandInvoke(params) => {
                 return self.handle_command_invoke(request.id, params);
             }
+            Method::ClientOverlayReport(params) => {
+                if let Some(overlay) = &params.overlay {
+                    let valid = !overlay.is_empty()
+                        && overlay.len() <= 64
+                        && overlay.bytes().all(|byte| {
+                            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+                        });
+                    if !valid {
+                        return responses::encode_error(
+                            request.id,
+                            "invalid_overlay",
+                            "overlay must be a snake_case kind name of at most 64 characters",
+                        );
+                    }
+                }
+                if self.state.client_overlay != params.overlay {
+                    self.state.client_overlay = params.overlay.clone();
+                    self.emit_event(crate::api::schema::EventEnvelope {
+                        event: crate::api::schema::EventKind::ClientOverlayChanged,
+                        data: crate::api::schema::EventData::ClientOverlayChanged {
+                            overlay: params.overlay.clone(),
+                        },
+                    });
+                }
+                return responses::encode_success(
+                    request.id,
+                    ResponseResult::ClientOverlay {
+                        overlay: self.state.client_overlay.clone(),
+                    },
+                );
+            }
+            Method::ClientOverlayGet(_) => {
+                return responses::encode_success(
+                    request.id,
+                    ResponseResult::ClientOverlay {
+                        overlay: self.state.client_overlay.clone(),
+                    },
+                );
+            }
             Method::ClientWindowTitleSet(_) | Method::ClientWindowTitleClear(_) => {
                 return responses::encode_success(
                     request.id,
@@ -2062,6 +2101,76 @@ mod tests {
         assert_eq!(overlay_tab.layout.focused(), previous_focus);
         assert!(overlay_tab.zoomed);
         assert!(app.overlay_panes.is_empty());
+    }
+
+    #[test]
+    fn client_overlay_report_stores_state_and_emits_changed_events() {
+        let event_hub = crate::api::EventHub::default();
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &crate::config::Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            event_hub.clone(),
+        );
+        let report = |app: &mut App, overlay: Option<&str>| {
+            app.handle_api_request(crate::api::schema::Request {
+                id: "overlay-report".into(),
+                method: crate::api::schema::Method::ClientOverlayReport(
+                    crate::api::schema::ClientOverlayReportParams {
+                        overlay: overlay.map(str::to_owned),
+                    },
+                ),
+            })
+        };
+
+        let response: serde_json::Value =
+            serde_json::from_str(&report(&mut app, Some("help"))).expect("report response");
+        assert_eq!(response["result"]["type"], "client_overlay");
+        assert_eq!(response["result"]["overlay"], "help");
+        assert_eq!(app.state.client_overlay.as_deref(), Some("help"));
+
+        // Re-reporting the same overlay emits no second event.
+        report(&mut app, Some("help"));
+        let response: serde_json::Value =
+            serde_json::from_str(&report(&mut app, None)).expect("close response");
+        assert_eq!(response["result"]["overlay"], serde_json::Value::Null);
+        assert_eq!(app.state.client_overlay, None);
+
+        let overlay_events: Vec<_> = event_hub
+            .events_after(0)
+            .into_iter()
+            .filter(|(_, event)| event.event == crate::api::schema::EventKind::ClientOverlayChanged)
+            .map(|(_, event)| event.data)
+            .collect();
+        assert_eq!(
+            overlay_events,
+            vec![
+                crate::api::schema::EventData::ClientOverlayChanged {
+                    overlay: Some("help".into()),
+                },
+                crate::api::schema::EventData::ClientOverlayChanged { overlay: None },
+            ]
+        );
+
+        // The query method returns the last reported overlay.
+        report(&mut app, Some("settings"));
+        let response: serde_json::Value =
+            serde_json::from_str(&app.handle_api_request(crate::api::schema::Request {
+                id: "overlay-get".into(),
+                method: crate::api::schema::Method::ClientOverlayGet(
+                    crate::api::schema::EmptyParams::default(),
+                ),
+            }))
+            .expect("get response");
+        assert_eq!(response["result"]["overlay"], "settings");
+
+        // Invalid kind names are rejected without changing state.
+        let response: serde_json::Value =
+            serde_json::from_str(&report(&mut app, Some("Not Snake!"))).expect("error response");
+        assert_eq!(response["error"]["code"], "invalid_overlay");
+        assert_eq!(app.state.client_overlay.as_deref(), Some("settings"));
     }
 
     #[test]

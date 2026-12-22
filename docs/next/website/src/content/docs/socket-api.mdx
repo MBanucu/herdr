@@ -98,7 +98,7 @@ Raw socket method names use dot notation:
 | --- | --- |
 | Server | `ping`, `server.stop`, `server.reload_config`, `server.agent_manifests`, `server.reload_agent_manifests` |
 | Notification | `notification.show` |
-| Client | `client.window_title.set`, `client.window_title.clear` |
+| Client | `client.window_title.set`, `client.window_title.clear`, `client.overlay.get` |
 | Session | `session.snapshot` |
 | Workspace | `workspace.create`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
 | Worktree | `worktree.list`, `worktree.create`, `worktree.open`, `worktree.remove` |
@@ -340,6 +340,20 @@ Set or clear the foreground client's outer terminal window title:
 `client.window_title.clear` hands the title back to `ui.window_title`. The response is
 `type: "client_window_title"` with `changed` and reason `set`, `cleared`, or
 `no_foreground_client`.
+
+Read which client-shell overlay (dialog) is currently open:
+
+```json
+{"id":"req_overlay","method":"client.overlay.get","params":{}}
+```
+
+The response is `type: "client_overlay"` with `overlay` set to the overlay's
+kind name — for example `"help"` for the keybinds dialog, `"settings"`, or
+`"navigator"` — or `null` when no overlay is open. Attached clients report
+changes as they happen; each change emits a `client.overlay_changed` event
+with the same `overlay` value, available through `events.subscribe` and
+plugin `[[events]]` hooks. With several clients attached, the last report
+wins. The CLI wrapper is `herdr client overlay`.
 
 Worktree methods manage Git checkouts as Herdr workspaces. `worktree.create` creates a checkout and returns the new `workspace`, `tab`, `root_pane`, and `worktree` records. If the requested branch already exists locally, it checks out that branch; otherwise it creates the branch from the requested base or `HEAD`. `worktree.open` opens an existing checkout or returns the already-open workspace. `worktree.remove` runs `git worktree remove` against a linked child workspace and never deletes the branch.
 
