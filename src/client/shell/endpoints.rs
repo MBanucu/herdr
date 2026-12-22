@@ -507,6 +507,17 @@ impl ClientShellState {
         self.set_endpoint_methods_for(&endpoint_id, methods);
     }
 
+    /// Whether the active endpoint explicitly advertised this method during
+    /// negotiation. Unlike `supports_endpoint_method`, unknown (not yet
+    /// negotiated) counts as not advertised.
+    pub(super) fn endpoint_advertises_method(&self, method: &crate::api::schema::Method) -> bool {
+        self.endpoints
+            .iter()
+            .find(|endpoint| endpoint.endpoint_id == self.active_endpoint_id)
+            .and_then(|endpoint| endpoint.methods.as_ref())
+            .is_some_and(|methods| methods.contains(crate::api::api_method_name(method)))
+    }
+
     pub(super) fn supports_endpoint_method(&self, method: &crate::api::schema::Method) -> bool {
         self.endpoints
             .iter()

@@ -91,6 +91,8 @@ pub enum Subscription {
     },
     #[serde(rename = "layout.updated")]
     LayoutUpdated {},
+    #[serde(rename = "client.overlay_changed")]
+    ClientOverlayChanged {},
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -228,6 +230,7 @@ pub enum EventKind {
     PaneAgentStatusChanged,
     PaneAgentTurnEvent,
     LayoutUpdated,
+    ClientOverlayChanged,
 }
 
 impl EventKind {
@@ -260,6 +263,7 @@ impl EventKind {
             EventKind::PaneAgentStatusChanged => "pane.agent_status_changed",
             EventKind::PaneAgentTurnEvent => "pane.agent_turn_event",
             EventKind::LayoutUpdated => "layout.updated",
+            EventKind::ClientOverlayChanged => "client.overlay_changed",
         }
     }
 }
@@ -293,6 +297,7 @@ pub const KNOWN_EVENT_KINDS: &[EventKind] = &[
     EventKind::PaneAgentStatusChanged,
     EventKind::PaneAgentTurnEvent,
     EventKind::LayoutUpdated,
+    EventKind::ClientOverlayChanged,
 ];
 
 pub const PLUGIN_HOOK_EVENT_KINDS: &[EventKind] = &[
@@ -318,6 +323,7 @@ pub const PLUGIN_HOOK_EVENT_KINDS: &[EventKind] = &[
     EventKind::PaneExited,
     EventKind::PaneAgentDetected,
     EventKind::PaneAgentStatusChanged,
+    EventKind::ClientOverlayChanged,
 ];
 
 #[cfg(test)]
@@ -570,5 +576,8 @@ pub enum EventData {
     },
     LayoutUpdated {
         layout: super::panes::PaneLayoutSnapshot,
+    },
+    ClientOverlayChanged {
+        overlay: Option<String>,
     },
 }

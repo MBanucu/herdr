@@ -792,6 +792,24 @@
                 "layout"
               ],
               "type": "object"
+            },
+            {
+              "properties": {
+                "overlay": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "type": {
+                  "const": "client_overlay_changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -823,7 +841,8 @@
             "pane_agent_detected",
             "pane_agent_status_changed",
             "pane_agent_turn_event",
-            "layout_updated"
+            "layout_updated",
+            "client_overlay_changed"
           ],
           "type": "string"
         },
@@ -1793,6 +1812,18 @@
           ],
           "type": "object"
         },
+        "ClientOverlayReportParams": {
+          "description": "Reports which client-shell overlay is currently open, by snake_case kind\nname (for example \"help\" for the keybinds dialog), or null when no\noverlay is open. The last report wins when several clients are attached.",
+          "properties": {
+            "overlay": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "ClientShellSurfaceSetParams": {
           "description": "Updates whether the requesting client shell receives and controls pane presentation.",
           "properties": {
@@ -2261,26 +2292,35 @@
           "type": "object"
         },
         "IntegrationTarget": {
-          "enum": [
-            "pi",
-            "omp",
-            "claude",
-            "codex",
-            "copilot",
-            "devin",
-            "droid",
-            "kimi",
-            "opencode",
-            "kilo",
-            "hermes",
-            "qodercli",
-            "qwen",
-            "cursor",
-            "mastracode",
-            "antigravity_cli",
-            "grok"
-          ],
-          "type": "string"
+          "oneOf": [
+            {
+              "enum": [
+                "pi",
+                "omp",
+                "claude",
+                "codex",
+                "copilot",
+                "devin",
+                "droid",
+                "kimi",
+                "opencode",
+                "kilo",
+                "hermes",
+                "qodercli",
+                "qwen",
+                "cursor",
+                "mastracode",
+                "antigravity_cli",
+                "grok"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "freebuff",
+              "description": "Fork extension, appended last: the Freebuff lifecycle plugin managed\nas a built-in integration target. Older clients that do not know this\nvariant cannot parse an integration list containing it.",
+              "type": "string"
+            }
+          ]
         },
         "IntegrationUninstallParams": {
           "properties": {
@@ -4455,6 +4495,18 @@
                 "type"
               ],
               "type": "object"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "client.overlay_changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -5113,6 +5165,38 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/ClientShellSurfaceSetParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "client.overlay.report",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/ClientOverlayReportParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "client.overlay.get",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
             }
           },
           "required": [
@@ -7821,6 +7905,24 @@
                 "layout"
               ],
               "type": "object"
+            },
+            {
+              "properties": {
+                "overlay": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "type": {
+                  "const": "client_overlay_changed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -7867,7 +7969,8 @@
             "pane_agent_detected",
             "pane_agent_status_changed",
             "pane_agent_turn_event",
-            "layout_updated"
+            "layout_updated",
+            "client_overlay_changed"
           ],
           "type": "string"
         },
@@ -8020,26 +8123,35 @@
           "type": "string"
         },
         "IntegrationTarget": {
-          "enum": [
-            "pi",
-            "omp",
-            "claude",
-            "codex",
-            "copilot",
-            "devin",
-            "droid",
-            "kimi",
-            "opencode",
-            "kilo",
-            "hermes",
-            "qodercli",
-            "qwen",
-            "cursor",
-            "mastracode",
-            "antigravity_cli",
-            "grok"
-          ],
-          "type": "string"
+          "oneOf": [
+            {
+              "enum": [
+                "pi",
+                "omp",
+                "claude",
+                "codex",
+                "copilot",
+                "devin",
+                "droid",
+                "kimi",
+                "opencode",
+                "kilo",
+                "hermes",
+                "qodercli",
+                "qwen",
+                "cursor",
+                "mastracode",
+                "antigravity_cli",
+                "grok"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "freebuff",
+              "description": "Fork extension, appended last: the Freebuff lifecycle plugin managed\nas a built-in integration target. Older clients that do not know this\nvariant cannot parse an integration list containing it.",
+              "type": "string"
+            }
+          ]
         },
         "IntegrationUninstallResult": {
           "properties": {
@@ -9456,7 +9568,8 @@
           "enum": [
             "linux",
             "macos",
-            "windows"
+            "windows",
+            "android"
           ],
           "type": "string"
         },
@@ -10787,6 +10900,25 @@
                 "type",
                 "active",
                 "projection_revision"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The last client overlay reported by an attached client shell, or null\nwhen no overlay is open (or none has been reported yet).",
+              "properties": {
+                "overlay": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "type": {
+                  "const": "client_overlay",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
               ],
               "type": "object"
             },

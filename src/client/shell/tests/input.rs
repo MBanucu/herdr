@@ -1000,6 +1000,40 @@ fn help_overlay_uses_live_keymap_and_owns_filter_state() {
 }
 
 #[test]
+fn help_overlay_open_and_close_queue_overlay_reports() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.set_endpoint_methods(Some(vec!["client.overlay.report".into()]));
+
+    let reported_overlay = |input: &ClientShellInput| {
+        input.actions.iter().find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                crate::api::schema::Method::ClientOverlayReport(params) => {
+                    Some(params.overlay.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+
+    // Prefix, then ? opens the keybinds dialog.
+    let opened = state.handle_input_bytes(b"\x02?");
+    assert!(matches!(state.overlay, Some(ClientShellOverlay::Help(_))));
+    assert_eq!(reported_overlay(&opened), Some(Some("help".to_owned())));
+
+    // Unchanged overlay does not report again.
+    let scrolled = state.handle_input_bytes(b"j");
+    assert_eq!(reported_overlay(&scrolled), None);
+
+    // Esc closes it and reports null.
+    let closed = state.handle_input_bytes(b"\x1b");
+    assert!(state.overlay.is_none());
+    assert_eq!(reported_overlay(&closed), Some(None));
+}
+
+#[test]
 fn rename_pane_empty_value_is_preserved_as_a_clear_request() {
     let mut snapshot = snapshot();
     snapshot.panes[0].label = Some("build".into());

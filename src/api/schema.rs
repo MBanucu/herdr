@@ -57,6 +57,8 @@ operations::define_operations! {
     ClientWindowTitleSet(ClientWindowTitleSetParams) => "client.window_title.set", false, false;
     ClientWindowTitleClear(EmptyParams) => "client.window_title.clear", false, false;
     ClientShellSurfaceSet(ClientShellSurfaceSetParams) => "client_shell.surface.set", false, true;
+    ClientOverlayReport(ClientOverlayReportParams) => "client.overlay.report", false, true;
+    ClientOverlayGet(EmptyParams) => "client.overlay.get", false, false;
     SessionSnapshot(EmptyParams) => "session.snapshot", false, false;
     WorkspaceCreate(WorkspaceCreateParams) => "workspace.create", true, true;
     WorkspaceList(EmptyParams) => "workspace.list", false, false;

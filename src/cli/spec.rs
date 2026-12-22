@@ -47,6 +47,7 @@ pub(super) fn command() -> Command {
         .subcommand(agent_command())
         .subcommand(pane_command())
         .subcommand(terminal_command())
+        .subcommand(super::client::command())
         .subcommand(session_command())
         .subcommand(integration_command())
         .subcommand(plugin_command());

@@ -277,6 +277,11 @@ pub enum ResponseResult {
         active: bool,
         projection_revision: u64,
     },
+    /// The last client overlay reported by an attached client shell, or null
+    /// when no overlay is open (or none has been reported yet).
+    ClientOverlay {
+        overlay: Option<String>,
+    },
     Ok {},
 }
 

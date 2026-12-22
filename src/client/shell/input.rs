@@ -367,6 +367,7 @@ impl ClientShellState {
             outcome.repaint |= self.refresh_host_palette();
         }
         outcome.repaint |= self.resume_mobile_switcher_if_ready();
+        self.report_overlay_if_changed(&mut outcome);
         outcome
     }
 
