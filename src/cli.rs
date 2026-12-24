@@ -101,6 +101,12 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
         return Ok(CommandOutcome::NotCli);
     };
 
+    // `herdr client` with no subcommand is the hidden client launch. Only
+    // `herdr client overlay` belongs to the socket API command group.
+    if command == "client" && args.len() == 2 {
+        return Ok(CommandOutcome::NotCli);
+    }
+
     if spec::print_requested_help(args)? {
         return Ok(CommandOutcome::Handled(0));
     }
@@ -152,7 +158,6 @@ fn api_group(name: &str) -> Option<clap::Command> {
         "agent" => agent::command(),
         "pane" => pane::command(),
         "plugin" => plugin::command(),
-        "client" => client::command(),
         _ => return None,
     })
 }

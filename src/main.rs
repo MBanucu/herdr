@@ -586,7 +586,6 @@ fn main() -> io::Result<()> {
         println!("       herdr pane <subcommand> ...");
         println!("       herdr session <subcommand> ...");
         println!("       herdr integration <subcommand> ...");
-        println!("       herdr client <subcommand> ...");
         println!();
         println!("Common commands:");
         for (command, description) in [
@@ -650,10 +649,6 @@ fn main() -> io::Result<()> {
             (
                 "herdr integration <subcommand>",
                 "Manage built-in agent integrations",
-            ),
-            (
-                "herdr client <subcommand>",
-                "Inspect the attached client shell",
             ),
         ] {
             println!("  {command:<32} {description}");
