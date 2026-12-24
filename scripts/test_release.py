@@ -143,7 +143,8 @@ class ReleaseTests(unittest.TestCase):
         self.git("update-ref", "refs/remotes/origin/feat/socket-only-integration", candidate)
         self.assertEqual(release.select_preview(candidate), candidate)
         self.put("src/main.rs", "advanced\n")
-        self.commit("advance")
+        advanced = self.commit("advance")
+        self.git("update-ref", "refs/remotes/origin/feat/socket-only-integration", advanced)
         with self.assertRaisesRegex(ValueError, "preview source must"):
             release.select_preview(candidate)
 
