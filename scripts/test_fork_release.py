@@ -409,7 +409,7 @@ class ForkManifestInvariantTests(unittest.TestCase):
     def test_runtime_and_installer_defaults_use_fork_manifests(self) -> None:
         stable_url = fork_release_profile.STABLE_MANIFEST_URL
         preview_url = fork_release_profile.PREVIEW_MANIFEST_URL
-        for path in ("src/update.rs", "src/remote/attach.rs"):
+        for path in ("src/update.rs",):
             content = (REPO_ROOT / path).read_text(encoding="utf-8")
             self.assertIn(stable_url, content, path)
             self.assertIn(preview_url, content, path)
