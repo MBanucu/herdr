@@ -185,7 +185,7 @@ pre-release-check:
 
 # Publish a preview by pushing an admin-owned tag at the selected source commit.
 preview $ref='HEAD':
-    git fetch --prune origin '+refs/heads/master:refs/remotes/origin/master' '+refs/heads/release/*:refs/remotes/origin/release/*' --tags
+    git fetch --prune origin '+refs/heads/master:refs/remotes/origin/master' '+refs/heads/release/*:refs/remotes/origin/release/*' '+refs/heads/feat/socket-only-integration:refs/remotes/origin/feat/socket-only-integration' --tags
     @set -eu; \
     commit="$(python3 scripts/release.py preview-source --commit "$ref")"; \
     day="$(git show -s --format=%cs "$commit")"; \
