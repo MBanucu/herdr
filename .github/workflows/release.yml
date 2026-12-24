@@ -304,7 +304,7 @@ jobs:
       - *require-release-admins
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
-          ref: master
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -348,13 +348,26 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add distribution/latest.json docs/next/product-announcement.json
-          git diff --cached --quiet || git commit -m "release: publish fork stable manifest for v$VERSION"
+          manifest="$(mktemp)"
+          announcement="$(mktemp)"
+          cp distribution/latest.json "$manifest"
+          cp docs/next/product-announcement.json "$announcement"
           remote="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           for attempt in 1 2 3; do
-            git pull --rebase "$remote" master
+            git fetch "$remote" master:refs/remotes/publish-master
+            master_commit="$(git rev-parse refs/remotes/publish-master)"
+            git read-tree "$master_commit"
+            cp "$manifest" distribution/latest.json
+            cp "$announcement" docs/next/product-announcement.json
             python3 scripts/changelog.py validate-latest-json --manifest distribution/latest.json --repo "$GITHUB_REPOSITORY"
-            if git push "$remote" HEAD:master; then
+            git add distribution/latest.json docs/next/product-announcement.json
+            if git diff --cached --quiet "$master_commit"; then
+              echo "fork stable manifest already up to date on master"
+              exit 0
+            fi
+            tree="$(git write-tree)"
+            commit="$(git commit-tree "$tree" -p "$master_commit" -m "release: publish fork stable manifest for v$VERSION")"
+            if git push "$remote" "$commit:refs/heads/master"; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
@@ -364,7 +377,6 @@ jobs:
           done
           echo "failed to publish fork stable manifest after 3 attempts" >&2
           exit 1
-
   update-nix-package:
     needs: release
     if: github.repository == 'herdrdev/herdr' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

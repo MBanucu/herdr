@@ -55,7 +55,7 @@ jobs:
           done
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
-          ref: master
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -308,7 +308,7 @@ jobs:
       - *require-release-admins
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
-          ref: master
+          ref: ${{ needs.preflight.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -492,13 +492,23 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add distribution/preview.json
-          git diff --cached --quiet || git commit -m "docs: publish fork preview manifest"
+          manifest="$(mktemp)"
+          cp distribution/preview.json "$manifest"
           remote="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           for attempt in 1 2 3; do
-            git pull --rebase "$remote" master
+            git fetch "$remote" master:refs/remotes/publish-master
+            master_commit="$(git rev-parse refs/remotes/publish-master)"
+            git read-tree "$master_commit"
+            cp "$manifest" distribution/preview.json
             python3 scripts/preview.py validate-manifest --manifest distribution/preview.json --repo "$GITHUB_REPOSITORY"
-            if git push "$remote" HEAD:master; then
+            git add distribution/preview.json
+            if git diff --cached --quiet "$master_commit"; then
+              echo "preview manifest already up to date on master"
+              exit 0
+            fi
+            tree="$(git write-tree)"
+            commit="$(git commit-tree "$tree" -p "$master_commit" -m "docs: publish fork preview manifest")"
+            if git push "$remote" "$commit:refs/heads/master"; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
@@ -508,7 +518,6 @@ jobs:
           done
           echo "failed to publish fork preview manifest after 3 attempts" >&2
           exit 1
-
       - name: Update preview documentation and manifest
         if: github.repository == 'herdrdev/herdr'
         run: |
