@@ -435,9 +435,9 @@ fn agent_start_command_works() {
     assert_eq!(stalled.status.code(), Some(1));
     let stalled: serde_json::Value = serde_json::from_slice(&stalled.stderr).unwrap();
     assert_eq!(stalled["error"]["code"], "agent_prompt_stalled");
-    assert!(stalled["error"]["message"]
-        .as_str()
-        .is_some_and(|message| message.contains("no observed working or blocked state")));
+    assert!(stalled["error"]["message"].as_str().is_some_and(|message| {
+        message.contains("no observed working, blocked, or turn-event activity")
+    }));
 
     for prompt in ["done churn", "session churn"] {
         let settled_only = prompt_wait(prompt, "500");
