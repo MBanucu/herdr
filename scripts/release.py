@@ -25,6 +25,7 @@ RELEASE_FILES = {
 }
 DEFAULT_REPO = FORK_RELEASE_PROFILE.repository
 ASSETS = set(FORK_RELEASE_PROFILE.assets)
+PREVIEW_SOURCE_BRANCHES = ("feat/socket-only-integration",)
 
 
 def git(*args: str) -> str:
@@ -173,12 +174,26 @@ def select_preview(ref: str) -> str:
         raise ValueError("preview source predates tag-triggered previews; select a commit with the new publishing workflow")
     if ancestor(commit, "refs/remotes/origin/master"):
         return commit
+    for branch in PREVIEW_SOURCE_BRANCHES:
+        ref = f"refs/remotes/origin/{branch}"
+        exists = subprocess.run(
+            ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            check=False,
+        )
+        if exists.returncode == 0 and exists.stdout.strip() == commit:
+            return commit
     base = "v" + json.loads(git("show", "origin/master:distribution/latest.json"))["version"]
     branches = git("for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/origin/release/")
     for branch in branches.splitlines():
         if resolve(f"refs/remotes/origin/{branch}") == commit:
             return select_hotfix(branch, base)
-    raise ValueError("preview source must be on master or the tip of a published release/* hotfix branch")
+    raise ValueError(
+        "preview source must be on master, the tip of feat/socket-only-integration, "
+        "or the tip of a published release/* hotfix branch"
+    )
 
 
 def main() -> None:

@@ -137,6 +137,16 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "preview source must"):
             release.select_preview(candidate)
 
+    def test_preview_source_accepts_socket_only_integration_branch_tip(self):
+        self.put("src/main.rs", "socket only\n")
+        candidate = self.commit("socket only")
+        self.git("update-ref", "refs/remotes/origin/feat/socket-only-integration", candidate)
+        self.assertEqual(release.select_preview(candidate), candidate)
+        self.put("src/main.rs", "advanced\n")
+        self.commit("advance")
+        with self.assertRaisesRegex(ValueError, "preview source must"):
+            release.select_preview(candidate)
+
     def test_preview_source_rejects_legacy_dispatch_even_on_master(self):
         self.put(".github/workflows/preview.yml", "on:\n  workflow_dispatch:\n")
         legacy = self.commit("legacy preview workflow")

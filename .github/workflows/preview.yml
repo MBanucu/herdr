@@ -64,7 +64,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch --prune origin '+refs/heads/master:refs/remotes/origin/master' '+refs/heads/release/*:refs/remotes/origin/release/*' --tags
+          git fetch --prune origin '+refs/heads/master:refs/remotes/origin/master' '+refs/heads/release/*:refs/remotes/origin/release/*' '+refs/heads/feat/socket-only-integration:refs/remotes/origin/feat/socket-only-integration' --tags
           commit="$(python3 scripts/release.py preview-source --commit "$GITHUB_SHA")"
           if [ "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" != "$commit" ]; then
             echo "error: preview tag no longer points at the triggering commit" >&2
