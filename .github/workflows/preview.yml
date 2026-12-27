@@ -546,14 +546,14 @@ jobs:
           git diff --cached --quiet || git commit -m "docs: publish preview documentation"
           remote="https://x-access-token:${KANGAL_GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           for attempt in 1 2 3; do
-            git pull --rebase "$remote" main
+            git pull --rebase "$remote" master
             node scripts/docs/preview.mjs check
             node scripts/docs/versions.mjs check
-            if git push "$remote" HEAD:main; then
+            if git push "$remote" HEAD:master; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
-              echo "main changed during preview publishing; retrying ($attempt/3)"
+              echo "master changed during preview publishing; retrying ($attempt/3)"
               sleep $((attempt * 2))
             fi
           done
