@@ -2,8 +2,8 @@
 set -eu
 
 BIN="herdr"
-STABLE_MANIFEST_URL="https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/latest.json"
-PREVIEW_MANIFEST_URL="https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/preview.json"
+STABLE_MANIFEST_URL="https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/distribution/latest.json"
+PREVIEW_MANIFEST_URL="https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/distribution/preview.json"
 INSTALL_DIR="${HERDR_INSTALL_DIR:-}"
 
 CHANNEL="${HERDR_CHANNEL:-}"

@@ -51,11 +51,11 @@ FORK_RELEASE_PROFILE = ForkReleaseProfile(
         ("termux-aarch64", "herdr-termux-aarch64"),
     ),
     stable_manifest_url=(
-        "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/"
+        "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/"
         "distribution/latest.json"
     ),
     preview_manifest_url=(
-        "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/"
+        "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/"
         "distribution/preview.json"
     ),
 )

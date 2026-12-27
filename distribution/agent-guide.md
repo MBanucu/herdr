@@ -28,28 +28,28 @@ Full concepts page: https://herdr.dev/docs/concepts/
 Linux and macOS:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/distribution/install.sh | sh
 herdr
 ```
 
 Windows PowerShell:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/install.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/distribution/install.ps1 | iex"
 herdr
 ```
 
 If endpoint security blocks that fileless PowerShell command, use Command Prompt:
 
 ```cmd
-curl.exe -fsSLo install.cmd https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/install.cmd && install.cmd && del install.cmd
+curl.exe -fsSLo install.cmd https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/distribution/install.cmd && install.cmd && del install.cmd
 herdr
 ```
 
 To install a fork preview explicitly on Linux or macOS:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/install.sh \
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/distribution/install.sh \
   | HERDR_CHANNEL=preview sh
 ```
 

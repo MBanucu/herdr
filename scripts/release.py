@@ -25,7 +25,6 @@ RELEASE_FILES = {
 }
 DEFAULT_REPO = FORK_RELEASE_PROFILE.repository
 ASSETS = set(FORK_RELEASE_PROFILE.assets)
-PREVIEW_SOURCE_BRANCHES = ("feat/socket-only-integration",)
 
 
 def git(*args: str) -> str:
@@ -90,7 +89,7 @@ def normalized_cargo(text: str, path: str) -> tuple[dict, str]:
 
 def validate_diff(preview: str, candidate: str, version: str | None = None) -> None:
     if not ancestor(preview, candidate):
-        raise ValueError("release must descend from the selected preview; do not rebase onto master")
+        raise ValueError("release must descend from the selected preview; do not rebase onto main")
     changed = git("diff", "--no-renames", "--name-only", preview, candidate).splitlines()
     for path in changed:
         if path in {"Cargo.toml", "Cargo.lock"}:
@@ -134,7 +133,7 @@ def validate_release(preview_tag: str, candidate: str, version: str, previous: s
     preview = published_preview(preview_tag, repo)
     validate_diff(preview, candidate, version)
     current_manifest = json.loads(
-        git("show", "origin/master:distribution/latest.json")
+        git("show", "origin/main:distribution/latest.json")
     )
     try:
         validate_latest_manifest(current_manifest)
@@ -172,27 +171,15 @@ def select_preview(ref: str) -> str:
     workflow = git("show", f"{commit}:.github/workflows/preview.yml")
     if not re.search(r'(?m)^on:\n  push:\n    tags:\n      - "preview-\*"$', workflow):
         raise ValueError("preview source predates tag-triggered previews; select a commit with the new publishing workflow")
-    if ancestor(commit, "refs/remotes/origin/master"):
+    if ancestor(commit, "refs/remotes/origin/main"):
         return commit
-    for branch in PREVIEW_SOURCE_BRANCHES:
-        ref = f"refs/remotes/origin/{branch}"
-        exists = subprocess.run(
-            ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            check=False,
-        )
-        if exists.returncode == 0 and exists.stdout.strip() == commit:
-            return commit
-    base = "v" + json.loads(git("show", "origin/master:distribution/latest.json"))["version"]
+    base = "v" + json.loads(git("show", "origin/main:distribution/latest.json"))["version"]
     branches = git("for-each-ref", "--format=%(refname:strip=3)", "refs/remotes/origin/release/")
     for branch in branches.splitlines():
         if resolve(f"refs/remotes/origin/{branch}") == commit:
             return select_hotfix(branch, base)
     raise ValueError(
-        "preview source must be on master, the tip of feat/socket-only-integration, "
-        "or the tip of a published release/* hotfix branch"
+        "preview source must be on main or the tip of a published release/* hotfix branch"
     )
 
 

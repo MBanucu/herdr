@@ -49,7 +49,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch origin master:refs/remotes/origin/master --tags
+          git fetch origin main:refs/remotes/origin/main --tags
           python3 scripts/release.py check-tag --tag "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT"
 
   flake-check:
@@ -295,7 +295,7 @@ jobs:
     if: github.repository == 'MBanucu/herdr' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     concurrency:
-      group: docs-publish-master
+      group: docs-publish-main
       cancel-in-progress: false
     permissions:
       contents: write
@@ -354,24 +354,24 @@ jobs:
           cp docs/next/product-announcement.json "$announcement"
           remote="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           for attempt in 1 2 3; do
-            git fetch "$remote" master:refs/remotes/publish-master
-            master_commit="$(git rev-parse refs/remotes/publish-master)"
-            git read-tree "$master_commit"
+            git fetch "$remote" main:refs/remotes/publish-main
+            main_commit="$(git rev-parse refs/remotes/publish-main)"
+            git read-tree "$main_commit"
             cp "$manifest" distribution/latest.json
             cp "$announcement" docs/next/product-announcement.json
             python3 scripts/changelog.py validate-latest-json --manifest distribution/latest.json --repo "$GITHUB_REPOSITORY"
             git add distribution/latest.json docs/next/product-announcement.json
-            if git diff --cached --quiet "$master_commit"; then
-              echo "fork stable manifest already up to date on master"
+            if git diff --cached --quiet "$main_commit"; then
+              echo "fork stable manifest already up to date on main"
               exit 0
             fi
             tree="$(git write-tree)"
-            commit="$(git commit-tree "$tree" -p "$master_commit" -m "release: publish fork stable manifest for v$VERSION")"
-            if git push "$remote" "$commit:refs/heads/master"; then
+            commit="$(git commit-tree "$tree" -p "$main_commit" -m "release: publish fork stable manifest for v$VERSION")"
+            if git push "$remote" "$commit:refs/heads/main"; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
-              echo "master changed during fork stable manifest publishing; retrying ($attempt/3)"
+              echo "main changed during fork stable manifest publishing; retrying ($attempt/3)"
               sleep $((attempt * 2))
             fi
           done

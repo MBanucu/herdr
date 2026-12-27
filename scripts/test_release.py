@@ -17,7 +17,7 @@ class ReleaseTests(unittest.TestCase):
         self.previous_cwd = Path.cwd()
         os.chdir(self.temp.name)
         self.addCleanup(os.chdir, self.previous_cwd)
-        self.git("init", "-q", "-b", "master")
+        self.git("init", "-q", "-b", "main")
         self.git("config", "user.name", "Release Test")
         self.git("config", "user.email", "release@example.invalid")
         self.put("Cargo.toml", '[package]\nname = "herdr"\nversion = "1.0.0"\n[dependencies]\nserde = "1"\n')
@@ -54,7 +54,7 @@ class ReleaseTests(unittest.TestCase):
         self.put("src/main.rs", "fn main() { println!(\"preview\"); }\n")
         self.preview = self.commit("preview")
         self.git("tag", "preview-test")
-        self.git("update-ref", "refs/remotes/origin/master", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], text=True, stderr=subprocess.STDOUT).strip()
@@ -75,10 +75,10 @@ class ReleaseTests(unittest.TestCase):
         self.put("CHANGELOG.md", "# 1.0.1\nFixed the bug.\n")
         return self.commit("release preparation")
 
-    def test_promotion_excludes_newer_master_and_records_explicit_previous_stable(self):
+    def test_promotion_excludes_newer_main_and_records_explicit_previous_stable(self):
         self.put("src/new-feature.rs", "untested feature\n")
-        master = self.commit("newer master")
-        self.git("update-ref", "refs/remotes/origin/master", master)
+        main = self.commit("newer main")
+        self.git("update-ref", "refs/remotes/origin/main", main)
         self.git("checkout", "-q", "-b", "release/1.0.1", self.preview)
         candidate = self.prepare()
         self.git("tag", "-a", "v1.0.1", "-m", "v1.0.1\n\nPreview: preview-test\nPrevious-Stable: v1.0.0")
@@ -86,9 +86,9 @@ class ReleaseTests(unittest.TestCase):
         with mock.patch.object(release, "published_preview", return_value=self.preview):
             self.assertEqual(release.validate_release("preview-test", candidate, "1.0.1", "v1.0.0", "test/repo"), self.preview)
         self.assertFalse(Path("src/new-feature.rs").exists())
-        self.git("checkout", "-q", "master")
+        self.git("checkout", "-q", "main")
         with self.assertRaisesRegex(ValueError, "unpreviewed change"):
-            release.validate_diff(self.preview, master)
+            release.validate_diff(self.preview, main)
 
     def test_code_dependencies_schema_and_build_changes_are_rejected(self):
         cases = {
@@ -129,7 +129,7 @@ class ReleaseTests(unittest.TestCase):
         self.git("rm", "docs/next/website/src/content/docs/obsolete.mdx")
         release.validate_diff(self.preview, self.commit("remove obsolete website page"))
 
-    def test_preview_source_accepts_master_history_and_rejects_unpublished_branch(self):
+    def test_preview_source_accepts_main_history_and_rejects_unpublished_branch(self):
         self.assertEqual(release.select_preview(self.preview), self.preview)
         self.assertEqual(release.select_preview("v1.0.0"), self.git("rev-parse", "v1.0.0"))
         self.put("src/main.rs", "unpublished work\n")
@@ -137,21 +137,26 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "preview source must"):
             release.select_preview(candidate)
 
-    def test_preview_source_accepts_socket_only_integration_branch_tip(self):
-        self.put("src/main.rs", "socket only\n")
-        candidate = self.commit("socket only")
-        self.git("update-ref", "refs/remotes/origin/feat/socket-only-integration", candidate)
+    def test_preview_source_accepts_main_tip_and_history_not_other_branches(self):
+        self.put("src/main.rs", "on main\n")
+        candidate = self.commit("on main")
+        self.git("update-ref", "refs/remotes/origin/main", candidate)
         self.assertEqual(release.select_preview(candidate), candidate)
-        self.put("src/main.rs", "advanced\n")
-        advanced = self.commit("advance")
-        self.git("update-ref", "refs/remotes/origin/feat/socket-only-integration", advanced)
+        self.put("src/main.rs", "advanced main\n")
+        advanced = self.commit("advance main")
+        self.git("update-ref", "refs/remotes/origin/main", advanced)
+        self.assertEqual(release.select_preview(advanced), advanced)
+        self.assertEqual(release.select_preview(candidate), candidate)
+        self.put("src/main.rs", "unmerged branch\n")
+        branch = self.commit("unmerged branch")
+        self.git("update-ref", "refs/remotes/origin/feature/unpublished", branch)
         with self.assertRaisesRegex(ValueError, "preview source must"):
-            release.select_preview(candidate)
+            release.select_preview(branch)
 
-    def test_preview_source_rejects_legacy_dispatch_even_on_master(self):
+    def test_preview_source_rejects_legacy_dispatch_even_on_main(self):
         self.put(".github/workflows/preview.yml", "on:\n  workflow_dispatch:\n")
         legacy = self.commit("legacy preview workflow")
-        self.git("update-ref", "refs/remotes/origin/master", legacy)
+        self.git("update-ref", "refs/remotes/origin/main", legacy)
         with self.assertRaisesRegex(ValueError, "predates tag-triggered previews"):
             release.select_preview(legacy)
 
@@ -192,7 +197,7 @@ class ReleaseTests(unittest.TestCase):
         self.put("distribution/latest.json", json.dumps({"version": "1.0.0"}))
         self.git("add", "distribution/latest.json")
         self.git("commit", "-qm", "corrupt manifest")
-        self.git("update-ref", "refs/remotes/origin/master", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         with mock.patch.object(release, "published_preview", return_value=self.preview):
             with self.assertRaisesRegex(ValueError, "invalid distribution/latest.json"):
                 release.validate_release("preview-test", candidate, "1.0.1", "v1.0.0", "test/repo")
@@ -211,9 +216,9 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "must increase"):
                 release.validate_release("preview-test", candidate, "1.0.1", "v1.0.1", "test/repo")
 
-    def test_hotfix_isolated_from_master_and_metadata_sync_preserves_master_code(self):
+    def test_hotfix_isolated_from_main_and_metadata_sync_preserves_main_code(self):
         self.put("src/feature.rs", "b and c\n")
-        master = self.commit("features b and c")
+        main = self.commit("features b and c")
         self.git("checkout", "-q", "-b", "release/hotfix", "v1.0.0")
         self.put("src/main.rs", "fn main() { /* fix d */ }\n")
         hotfix = self.commit("fix d")
@@ -229,7 +234,7 @@ class ReleaseTests(unittest.TestCase):
         self.git("update-ref", "refs/remotes/origin/release/hotfix", hotfix)
         with self.assertRaisesRegex(ValueError, "release/\\*"):
             release.select_hotfix("feature/unreviewed", "v1.0.0")
-        self.git("tag", "v2.0.0", master)
+        self.git("tag", "v2.0.0", main)
         with self.assertRaisesRegex(ValueError, "must descend"):
             release.select_hotfix("release/hotfix", "v2.0.0")
         candidate = self.prepare()
@@ -238,7 +243,7 @@ class ReleaseTests(unittest.TestCase):
         # explicit --default-prefix must keep the patch applicable to git apply -p1.
         self.git("config", "diff.noprefix", "true")
         patch = subprocess.check_output(["git", "diff", "--binary", "--default-prefix", hotfix, candidate])
-        self.git("checkout", "-q", "master")
+        self.git("checkout", "-q", "main")
         subprocess.run(["git", "apply", "--3way", "--index"], input=patch, check=True)
         self.assertEqual(Path("src/feature.rs").read_text(), "b and c\n")
         self.assertNotIn("fix d", Path("src/main.rs").read_text())

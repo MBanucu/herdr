@@ -33,7 +33,7 @@ pkg install curl gawk coreutils
 当 `uname -s` 为 `Linux` 且 `uname -o` 为 `Android` 时，安装器会检测为 Termux，要求 `aarch64`，从 fork 发布清单读取 `termux-aarch64` 产物的 URL 和 SHA-256，下载并校验二进制文件，默认安装到 `$PREFIX/bin/herdr`。运行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/main/distribution/install.sh | sh
 ```
 
 清单将产物 URL 存放在 `assets.termux-aarch64`，将摘要存放在 `sha256.termux-aarch64`；安装器会在安装前校验摘要。`HERDR_MANIFEST_URL` 可覆盖清单位置。`herdr-termux-aarch64` 产物随 MBanucu/herdr 发布提供；在首个此类发布之前，请从源码构建或安装手动下载的产物。
@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/i
 在 Termux 上，默认安装目录是已在 `PATH` 中的 `$PREFIX/bin`。如需安装到其他位置，请设置 `HERDR_INSTALL_DIR`，例如：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh \
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/main/distribution/install.sh \
   | HERDR_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
@@ -149,7 +149,7 @@ self-update is disabled for Android/Termux builds; update with the install scrip
 `herdr channel set` 也会输出同样的提示，而不会执行自更新。请使用最初安装时的同一个 `HERDR_INSTALL_DIR`（如曾指定）重新运行 fork 安装器，在应用外更新：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/main/distribution/install.sh | sh
 ```
 
 安装器会替换 `herdr` 二进制文件。要使用新二进制文件，请重启正在运行的会话：用 `herdr server stop` 停止，命名会话使用 `herdr session stop <name>`，然后再次启动 `herdr`。停止服务器会结束窗格进程；保存的布局和符合条件的智能体会话会在下次启动时恢复。

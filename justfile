@@ -185,7 +185,7 @@ pre-release-check:
 
 # Publish a preview by pushing an admin-owned tag at the selected source commit.
 preview $ref='HEAD':
-    git fetch --prune origin '+refs/heads/master:refs/remotes/origin/master' '+refs/heads/release/*:refs/remotes/origin/release/*' '+refs/heads/feat/socket-only-integration:refs/remotes/origin/feat/socket-only-integration' --tags
+    git fetch --prune origin '+refs/heads/main:refs/remotes/origin/main' '+refs/heads/release/*:refs/remotes/origin/release/*' --tags
     @set -eu; \
     commit="$(python3 scripts/release.py preview-source --commit "$ref")"; \
     day="$(git show -s --format=%cs "$commit")"; \
@@ -206,7 +206,7 @@ release-prepare $version $preview:
         echo "error: commit all changes except skills/herdr/SKILL.md first"; \
         exit 1; \
     fi
-    @git fetch origin master --tags
+    @git fetch origin main --tags
     @if git rev-parse "v$version" >/dev/null 2>&1; then \
         echo "error: tag v$version already exists"; \
         exit 1; \
@@ -223,7 +223,7 @@ release-prepare $version $preview:
     python3 scripts/release.py check-source --preview "$preview"
     @echo "v$version release commit prepared. Review it, then run: just release-publish $version $preview"
 
-# Tag a prepared preview-based release; never move master to the release candidate.
+# Tag a prepared preview-based release; never move main to the release candidate.
 release-publish $version $preview:
     @printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { \
         echo "error: version must look like 0.6.6 without a v prefix"; \
@@ -233,7 +233,7 @@ release-publish $version $preview:
         echo "error: working tree must be clean before publishing"; \
         exit 1; \
     fi
-    @git fetch origin master --tags
+    @git fetch origin main --tags
     @if git rev-parse "v$version" >/dev/null 2>&1; then \
         echo "error: tag v$version already exists"; \
         exit 1; \
@@ -246,13 +246,13 @@ release-publish $version $preview:
     just release-docs-check
     python3 scripts/changelog.py extract --version "$version" --output /tmp/herdr-release-notes-check.md
     rm -f /tmp/herdr-release-notes-check.md
-    @previous="$(git show origin/master:distribution/latest.json | python3 -c 'import json,sys; print("v" + json.load(sys.stdin)["version"])')"; \
+    @previous="$(git show origin/main:distribution/latest.json | python3 -c 'import json,sys; print("v" + json.load(sys.stdin)["version"])')"; \
     python3 scripts/release.py check --preview "$preview" --version "$version" --previous "$previous" && \
     git tag -a "v$version" -m "v$version" -m "Preview: $preview" -m "Previous-Stable: $previous"
     git push origin "v$version"
     @echo "v$version released — GitHub Actions building binaries and updating distribution/latest.json"
 
-# Prepare and promote a published preview, not the latest master.
+# Prepare and promote a published preview, not the latest main.
 release $version $preview:
     just release-prepare "$version" "$preview"
     just release-publish "$version" "$preview"
