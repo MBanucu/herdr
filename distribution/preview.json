@@ -2,32 +2,59 @@
   "schema_version": 1,
   "channel": "preview",
   "base_version": "0.9.5",
-  "build_id": "2026-12-15-85b6e33a5447",
-  "commit": "85b6e33a54478d6f313efa203017a22264c788e7",
-  "built_at": "2026-12-15T21:52:00Z",
-  "protocol": 22,
+  "build_id": "2026-12-24-be7dd9898f4a",
+  "commit": "be7dd9898f4a330a15910456e87dd9380ca6c98e",
+  "built_at": "2026-12-24T06:01:45Z",
+  "protocol": 23,
   "endpoint_generation": 1,
-  "notes": "Preview build 2026-12-15-85b6e33a5447\n\n[View changes](https://github.com/MBanucu/herdr/compare/47171967debcccb0d1997e645df6247261b3cbaa...85b6e33a54478d6f313efa203017a22264c788e7)",
+  "notes": "Preview build 2026-12-24-be7dd9898f4a\n\n[View changes](https://github.com/MBanucu/herdr/compare/85b6e33a54478d6f313efa203017a22264c788e7...be7dd9898f4a330a15910456e87dd9380ca6c98e)",
   "assets": {
     "linux-x86_64": {
-      "url": "https://github.com/MBanucu/herdr/releases/download/preview-2026-12-15-85b6e33a5447/herdr-linux-x86_64",
-      "sha256": "234d5f81a07cdff6ed554e30b3548220ca354470c96b77bd58c78e0eed0223eb"
+      "url": "https://github.com/MBanucu/herdr/releases/download/preview-2026-12-24-be7dd9898f4a/herdr-linux-x86_64",
+      "sha256": "57341afcc607431e2ae8c0fa508d74a0e5ef92aec9e17de63d6f61d5c09fef22"
     },
     "linux-aarch64": {
-      "url": "https://github.com/MBanucu/herdr/releases/download/preview-2026-12-15-85b6e33a5447/herdr-linux-aarch64",
-      "sha256": "07e1561524b2a4d802f47e7bd8cf229774bdf194e3e483b48adee3d9565bec48"
+      "url": "https://github.com/MBanucu/herdr/releases/download/preview-2026-12-24-be7dd9898f4a/herdr-linux-aarch64",
+      "sha256": "bea510b106a0eae494419b8b9aabe9113d97562cd8c7e54a8f577360bc654c17"
     },
     "windows-x86_64": {
-      "url": "https://github.com/MBanucu/herdr/releases/download/preview-2026-12-15-85b6e33a5447/herdr-windows-x86_64.zip",
-      "sha256": "a18afa5783beb9809733d483dd01efe7f574c792dd6a96417014ddb358fa733f",
+      "url": "https://github.com/MBanucu/herdr/releases/download/preview-2026-12-24-be7dd9898f4a/herdr-windows-x86_64.zip",
+      "sha256": "15b8c13a05629bc4a0c5137f3d340bb8651999640e30dbf4b9a66386fd92a30d",
       "format": "zip"
     },
     "termux-aarch64": {
-      "url": "https://github.com/MBanucu/herdr/releases/download/preview-2026-12-15-85b6e33a5447/herdr-termux-aarch64",
-      "sha256": "fa7d57972f81f5f06b37ed6c4e51f321ceb24918d92dd948c502a1e849cfd94b"
+      "url": "https://github.com/MBanucu/herdr/releases/download/preview-2026-12-24-be7dd9898f4a/herdr-termux-aarch64",
+      "sha256": "f9590f5b91584728a7652888a2fe04dba153d3e4dfeef4d1782d7bf9a89448b6"
     }
   },
   "builds": {
+    "2026-12-24-be7dd9898f4a": {
+      "base_version": "0.9.5",
+      "commit": "be7dd9898f4a330a15910456e87dd9380ca6c98e",
+      "built_at": "2026-12-24T06:01:45Z",
+      "protocol": 23,
+      "endpoint_generation": 1,
+      "tag": "preview-2026-12-24-be7dd9898f4a",
+      "assets": {
+        "linux-x86_64": {
+          "url": "https://github.com/MBanucu/herdr/releases/download/preview-2026-12-24-be7dd9898f4a/herdr-linux-x86_64",
+          "sha256": "57341afcc607431e2ae8c0fa508d74a0e5ef92aec9e17de63d6f61d5c09fef22"
+        },
+        "linux-aarch64": {
+          "url": "https://github.com/MBanucu/herdr/releases/download/preview-2026-12-24-be7dd9898f4a/herdr-linux-aarch64",
+          "sha256": "bea510b106a0eae494419b8b9aabe9113d97562cd8c7e54a8f577360bc654c17"
+        },
+        "windows-x86_64": {
+          "url": "https://github.com/MBanucu/herdr/releases/download/preview-2026-12-24-be7dd9898f4a/herdr-windows-x86_64.zip",
+          "sha256": "15b8c13a05629bc4a0c5137f3d340bb8651999640e30dbf4b9a66386fd92a30d",
+          "format": "zip"
+        },
+        "termux-aarch64": {
+          "url": "https://github.com/MBanucu/herdr/releases/download/preview-2026-12-24-be7dd9898f4a/herdr-termux-aarch64",
+          "sha256": "f9590f5b91584728a7652888a2fe04dba153d3e4dfeef4d1782d7bf9a89448b6"
+        }
+      }
+    },
     "2026-12-15-85b6e33a5447": {
       "base_version": "0.9.5",
       "commit": "85b6e33a54478d6f313efa203017a22264c788e7",
