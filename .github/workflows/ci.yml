@@ -4,7 +4,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
   push:
-    branches: [master, windows]
+    branches: [main, windows]
 
 permissions:
   contents: read
@@ -18,7 +18,7 @@ env:
   ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
   ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache
   # PR caches are visible only to their own PR, and every save pushes the
-  # repository toward GitHub's cache limit, evicting the master caches PRs
+  # repository toward GitHub's cache limit, evicting the main caches PRs
   # restore from. Only branch pushes save.
   SAVE_CACHES: ${{ github.event_name == 'push' }}
 
@@ -28,7 +28,7 @@ concurrency:
 
 jobs:
   conventional-commits:
-    if: github.event_name != 'push' || github.ref_name == 'master'
+    if: github.event_name != 'push' || github.ref_name == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

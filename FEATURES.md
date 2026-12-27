@@ -1,6 +1,6 @@
-# Features of feat/socket-only-integration
+# Features of main
 
-This file describes the branch `feat/socket-only-integration` at commit
+This file describes the branch `main` at commit
 `ff4ce36a` ("Merge branch 'feat/client-overlay-events' into
 feat/socket-only-integration"), compared against upstream herdr at
 `fc0f99a5`. The branch integrates Michael Banucu's fork work into one

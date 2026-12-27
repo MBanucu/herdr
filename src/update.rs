@@ -23,9 +23,9 @@ use interprocess::local_socket::traits::Stream as _;
 use serde::{Deserialize, Deserializer};
 
 const STABLE_UPDATE_MANIFEST_URL: &str =
-    "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/latest.json";
+    "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/distribution/latest.json";
 const PREVIEW_UPDATE_MANIFEST_URL: &str =
-    "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/preview.json";
+    "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/distribution/preview.json";
 const HOMEBREW_FORMULA_API_URL: &str = "https://formulae.brew.sh/api/formula/herdr.json";
 const HERDR_UPDATE_COMMAND: &str = "herdr update";
 const HOMEBREW_UPDATE_COMMAND: &str = "brew update && brew upgrade herdr";
@@ -2837,7 +2837,7 @@ mod channel_tests {
             "https://example.com/herdr/releases/download/v0.9.6/herdr-linux-x86_64",
             "https://github.com/MBanucu/herdr/releases/download/v0.9.5/herdr-linux-x86_64",
             "https://github.com/MBanucu/herdr/releases/download/v0.9.6/herdr-linux-aarch64",
-            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/herdr-linux-x86_64",
+            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/herdr-linux-x86_64",
         ];
         for url in invalid {
             let err = validate_fork_stable_asset_url(url, "linux-x86_64", "v0.9.6")

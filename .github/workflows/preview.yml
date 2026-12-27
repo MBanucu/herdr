@@ -64,7 +64,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch --prune origin '+refs/heads/master:refs/remotes/origin/master' '+refs/heads/release/*:refs/remotes/origin/release/*' '+refs/heads/feat/socket-only-integration:refs/remotes/origin/feat/socket-only-integration' --tags
+          git fetch --prune origin '+refs/heads/main:refs/remotes/origin/main' '+refs/heads/release/*:refs/remotes/origin/release/*' --tags
           commit="$(python3 scripts/release.py preview-source --commit "$GITHUB_SHA")"
           if [ "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")" != "$commit" ]; then
             echo "error: preview tag no longer points at the triggering commit" >&2
@@ -299,7 +299,7 @@ jobs:
     if: github.repository == 'MBanucu/herdr' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/preview-') && needs.preflight.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     concurrency:
-      group: docs-publish-master
+      group: docs-publish-main
       cancel-in-progress: false
     permissions:
       contents: write
@@ -496,23 +496,23 @@ jobs:
           cp distribution/preview.json "$manifest"
           remote="https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           for attempt in 1 2 3; do
-            git fetch "$remote" master:refs/remotes/publish-master
-            master_commit="$(git rev-parse refs/remotes/publish-master)"
-            git read-tree "$master_commit"
+            git fetch "$remote" main:refs/remotes/publish-main
+            main_commit="$(git rev-parse refs/remotes/publish-main)"
+            git read-tree "$main_commit"
             cp "$manifest" distribution/preview.json
             python3 scripts/preview.py validate-manifest --manifest distribution/preview.json --repo "$GITHUB_REPOSITORY"
             git add distribution/preview.json
-            if git diff --cached --quiet "$master_commit"; then
-              echo "preview manifest already up to date on master"
+            if git diff --cached --quiet "$main_commit"; then
+              echo "preview manifest already up to date on main"
               exit 0
             fi
             tree="$(git write-tree)"
-            commit="$(git commit-tree "$tree" -p "$master_commit" -m "docs: publish fork preview manifest")"
-            if git push "$remote" "$commit:refs/heads/master"; then
+            commit="$(git commit-tree "$tree" -p "$main_commit" -m "docs: publish fork preview manifest")"
+            if git push "$remote" "$commit:refs/heads/main"; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
-              echo "master changed during fork preview manifest publishing; retrying ($attempt/3)"
+              echo "main changed during fork preview manifest publishing; retrying ($attempt/3)"
               sleep $((attempt * 2))
             fi
           done
@@ -546,14 +546,14 @@ jobs:
           git diff --cached --quiet || git commit -m "docs: publish preview documentation"
           remote="https://x-access-token:${KANGAL_GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           for attempt in 1 2 3; do
-            git pull --rebase "$remote" master
+            git pull --rebase "$remote" main
             node scripts/docs/preview.mjs check
             node scripts/docs/versions.mjs check
-            if git push "$remote" HEAD:master; then
+            if git push "$remote" HEAD:main; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then
-              echo "master changed during preview publishing; retrying ($attempt/3)"
+              echo "main changed during preview publishing; retrying ($attempt/3)"
               sleep $((attempt * 2))
             fi
           done

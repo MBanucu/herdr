@@ -810,9 +810,9 @@ if ($useLocalPackage) {
 
     if ([string]::IsNullOrWhiteSpace($ManifestUrl)) {
         $ManifestUrl = if ($Channel -eq "preview") {
-            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/preview.json"
+            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/distribution/preview.json"
         } else {
-            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/latest.json"
+            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/distribution/latest.json"
         }
     }
 

@@ -33,7 +33,7 @@ pkg install curl gawk coreutils
 インストーラーは `uname -s` が `Linux` かつ `uname -o` が `Android` の場合に Termux と判定し、`aarch64` を必須とします。fork のリリースマニフェストから `termux-aarch64` アセットの URL と SHA-256 を読み取り、バイナリをダウンロードして検証し、デフォルトでは `$PREFIX/bin/herdr` にインストールします。実行します:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/main/distribution/install.sh | sh
 ```
 
 マニフェストではアセット URL を `assets.termux-aarch64`、ダイジェストを `sha256.termux-aarch64` に格納し、インストーラーはインストール前にダイジェストを検証します。`HERDR_MANIFEST_URL` でマニフェストの場所を上書きできます。`herdr-termux-aarch64` アセットは MBanucu/herdr リリースで公開されます。最初のリリースまでは、ソースからビルドするか、手動でダウンロードしたアセットをインストールしてください。
@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/i
 Termux のデフォルトのインストール先は、すでに `PATH` に含まれる `$PREFIX/bin` です。別の場所にインストールするには `HERDR_INSTALL_DIR` を設定します。例:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh \
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/main/distribution/install.sh \
   | HERDR_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
@@ -149,7 +149,7 @@ self-update is disabled for Android/Termux builds; update with the install scrip
 `herdr channel set` も同じ案内を表示し、自己アップデートを実行しません。最初に使用した場合と同じ `HERDR_INSTALL_DIR` で fork インストーラーを再実行し、別経路で更新します:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/main/distribution/install.sh | sh
 ```
 
 インストーラーは `herdr` バイナリを置き換えます。新しいバイナリを使うには実行中のセッションを再起動します。`herdr server stop` で停止するか、名前付きセッションなら `herdr session stop <name>` で停止してから、再び `herdr` を起動します。サーバーを停止するとペインプロセスは終了しますが、保存済みレイアウトと対象エージェントのセッションは次回起動時に復元されます。

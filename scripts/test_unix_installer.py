@@ -14,11 +14,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = REPO_ROOT / "distribution" / "install.sh"
 REQUIRED_COMMANDS = ("awk", "cat", "chmod", "cp", "mkdir", "mktemp", "mv", "rm")
 STABLE_MANIFEST_URL = (
-    "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/"
+    "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/"
     "distribution/latest.json"
 )
 PREVIEW_MANIFEST_URL = (
-    "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/"
+    "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/"
     "distribution/preview.json"
 )
 FORK_RELEASE_BASE = "https://github.com/MBanucu/herdr/releases/download"

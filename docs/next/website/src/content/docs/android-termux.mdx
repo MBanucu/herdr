@@ -30,10 +30,10 @@ pkg install curl gawk coreutils
 
 ### Install with the script
 
-The installer detects Termux when `uname -s` is `Linux` and `uname -o` is `Android`, requires `aarch64`, reads the `termux-aarch64` asset URL and SHA-256 from the MBanucu/herdr release manifest (`distribution/latest.json` on the fork's master branch), downloads and verifies the binary, and installs it to `$PREFIX/bin/herdr` by default. Run:
+The installer detects Termux when `uname -s` is `Linux` and `uname -o` is `Android`, requires `aarch64`, reads the `termux-aarch64` asset URL and SHA-256 from the MBanucu/herdr release manifest (`distribution/latest.json` on the fork's main branch), downloads and verifies the binary, and installs it to `$PREFIX/bin/herdr` by default. Run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/main/distribution/install.sh | sh
 ```
 
 The manifest stores the asset URL at `assets.termux-aarch64` and its digest at `sha256.termux-aarch64`; the installer verifies the digest before installing. `HERDR_MANIFEST_URL` overrides the manifest location. Note that a `herdr-termux-aarch64` asset is published with MBanucu/herdr releases; until the first such release, build from source (below) or install a manually downloaded asset.
@@ -41,7 +41,7 @@ The manifest stores the asset URL at `assets.termux-aarch64` and its digest at `
 On Termux the default install directory is `$PREFIX/bin`, which is already on `PATH`. To install somewhere else, set `HERDR_INSTALL_DIR`, for example:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh \
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/main/distribution/install.sh \
   | HERDR_INSTALL_DIR="$HOME/.local/bin" sh
 ```
 
@@ -148,7 +148,7 @@ self-update is disabled for Android/Termux builds; update with the install scrip
 `herdr channel set` also prints that guidance and does not perform a self-update. Update out-of-band by rerunning the MBanucu/herdr installer with the same `HERDR_INSTALL_DIR` you used originally, if any:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/master/distribution/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/MBanucu/herdr/main/distribution/install.sh | sh
 ```
 
 The installer replaces the `herdr` binary. Restart the running session to use the new binary: stop it with `herdr server stop` (or `herdr session stop <name>` for a named session), then start `herdr` again. Stopping a server ends its pane processes; the saved layout and eligible agent sessions restore on the next start.

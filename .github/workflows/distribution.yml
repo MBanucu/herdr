@@ -24,7 +24,7 @@ on:
       - "src/detect/manifest_update.rs"
       - "src/detect/manifests/**"
   push:
-    branches: [master]
+    branches: [main]
     paths:
       - ".github/workflows/distribution.yml"
       - "distribution/**"

@@ -8,10 +8,10 @@ Extra user intent/context: `${@:2}`
 
 Process:
 
-1. Determine the base ref in the selected preview-based release checkout, not at current master.
+1. Determine the base ref in the selected preview-based release checkout, not at current main.
    - If `$1` is non-empty and looks like a ref/tag, use it.
-   - Otherwise use the currently published stable version from `origin/master:distribution/latest.json` after fetching master and tags. Do not use `git describe`: preview tags and off-master release preparation make nearest-tag ancestry an unreliable release boundary.
-   - This base is also the `Previous-Stable` tag recorded by release publication. Audit only changes that will ship from the selected preview, not newer master work.
+   - Otherwise use the currently published stable version from `origin/main:distribution/latest.json` after fetching main and tags. Do not use `git describe`: preview tags and off-main release preparation make nearest-tag ancestry an unreliable release boundary.
+   - This base is also the `Previous-Stable` tag recorded by release publication. Audit only changes that will ship from the selected preview, not newer main work.
 
 2. Inspect the range from base ref to `HEAD`.
    - Use first-parent history for release context:
@@ -52,7 +52,7 @@ Process:
    - Final entries must be human-written at product height. Describe what users gain or no longer experience rather than copying commit subjects or implementation details.
    - Do not require changelog entries solely for internal client/server protocol version bumps. Mention protocol only when the release intentionally changes user-facing compatibility guidance beyond the normal restart requirement.
    - Inspect commit bodies for issue reference lines in the form `refs #<issue-number>`.
-   - Flag normal commits that use GitHub closing keywords like `fixes #<issue-number>`, `closes #<issue-number>`, or `resolves #<issue-number>`, because they close issues before release when they land on `master`.
+   - Flag normal commits that use GitHub closing keywords like `fixes #<issue-number>`, `closes #<issue-number>`, or `resolves #<issue-number>`, because they close issues before release when they land on `main`.
    - For each shipped issue reference, check whether the changelog has a matching user-facing entry that mentions `#<issue-number>` when appropriate.
    - For each merged external human PR, check whether the changelog entry mentions the PR number and thanks the contributor in the existing style, e.g. `(#129, thanks @username)`. If the PR primarily ships an issue fix, include both the issue and PR numbers when useful, e.g. `(#128, #129, thanks @username)`. Do not add thanks text for maintainer-owned bots or automation accounts such as `kangal-bot` or `dependabot`.
    - Do not require or add GitHub closing keywords like `fixes #<issue-number>`, `closes #<issue-number>`, or `resolves #<issue-number>` to changelog entries or release notes.

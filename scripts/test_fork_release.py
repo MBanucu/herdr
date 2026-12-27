@@ -58,11 +58,11 @@ class ForkReleaseProfileTests(unittest.TestCase):
         self.assertFalse(any("macos" in name for name in profile.assets))
         self.assertEqual(
             fork_release_profile.STABLE_MANIFEST_URL,
-            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/latest.json",
+            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/distribution/latest.json",
         )
         self.assertEqual(
             fork_release_profile.PREVIEW_MANIFEST_URL,
-            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/preview.json",
+            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/distribution/preview.json",
         )
         self.assertEqual(
             profile.asset_url("preview-test", "termux-aarch64"),
@@ -425,7 +425,7 @@ class ForkManifestInvariantTests(unittest.TestCase):
         self.assertNotIn("$ManifestUrl -match", install_ps1)
         install_cmd = (REPO_ROOT / "distribution/install.cmd").read_text(encoding="utf-8")
         self.assertIn(
-            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/master/distribution/install.ps1",
+            "https://raw.githubusercontent.com/MBanucu/herdr/refs/heads/main/distribution/install.ps1",
             install_cmd,
         )
         install_sh = (REPO_ROOT / "distribution/install.sh").read_text(encoding="utf-8")
